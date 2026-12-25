@@ -224,7 +224,7 @@ public partial class MainWindow : Window
     private async Task EnsureWaveQueueAsync()
     {
         if (!_isWave || _client is null || _queue.Count - _queueIndex > 2) return;
-        var lastTrackId = _queue.Count > 0 ? _queue[^1].Id : null;
+        var lastTrackId = _queueIndex >= 0 && _queueIndex < _queue.Count ? _queue[_queueIndex].Id : null;
         var batch = await _client.Radio.GetStationTracksAsync(WaveStation, queue: lastTrackId);
         if (batch is not null) AppendWaveBatch(batch);
     }
