@@ -19,7 +19,7 @@ public partial class MainWindow : Window
 {
     private const string WaveStation = "user:onyourwave";
     private const string ReleasesApi = "https://api.github.com/repos/genydavydenko-lang/PORT-YA.MUSIC/releases/latest";
-    private const string CurrentVersion = "1.1.0";
+    private static readonly string CurrentVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
     private static readonly HttpClient Http = CreateHttpClient();
     private static readonly Random Random = new();
 
@@ -449,7 +449,7 @@ public partial class MainWindow : Window
         if (_isWave && _queue.Count - _queueIndex <= 2)
             await EnsureWaveQueueAsync();
 
-        if (_isWave || _shuffle)
+        if (_shuffle && !_isWave)
         {
             if (_queue.Count <= 1) { PlayerStatus.Text = "Ожидаем следующую композицию…"; return; }
             int next;
