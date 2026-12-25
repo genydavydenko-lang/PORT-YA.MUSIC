@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly List<Track> _queue = [];
     private int _queueIndex = -1;
     private bool _isWave;
+    private bool _paused;
 
     public MainWindow()
     {
@@ -172,6 +173,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(url)) { PlayerStatus.Text = "Нет доступного потока для трека"; return; }
         _player.Open(new Uri(url));
         _player.Play();
+        _paused = false;
         NowTitle.Text = track.Title;
         NowArtist.Text = string.Join(", ", track.Artists.Select(a => a.Name));
         PlayerStatus.Text = "Воспроизведение";
@@ -184,8 +186,8 @@ public partial class MainWindow : Window
     private async void PlayPause_Click(object sender, RoutedEventArgs e)
     {
         if (_queueIndex < 0) return;
-        if (_player.CanPause) { _player.Pause(); PlayPauseButton.Content = "▶"; PlayerStatus.Text = "Пауза"; }
-        else { _player.Play(); PlayPauseButton.Content = "Ⅱ"; PlayerStatus.Text = "Воспроизведение"; }
+        if (!_paused) { _player.Pause(); _paused = true; PlayPauseButton.Content = "▶"; PlayerStatus.Text = "Пауза"; }
+        else { _player.Play(); _paused = false; PlayPauseButton.Content = "Ⅱ"; PlayerStatus.Text = "Воспроизведение"; }
         await Task.CompletedTask;
     }
 
