@@ -1,0 +1,30 @@
+name: MusicPort Windows build
+
+on:
+  push:
+    paths:
+      - "MusicPort.App/**"
+      - ".github/workflows/musicport-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Restore
+        run: dotnet restore MusicPort.App/MusicPort.App.csproj
+      - name: Build
+        run: dotnet build MusicPort.App/MusicPort.App.csproj --configuration Release --no-restore
+      - name: Publish portable folder
+        run: dotnet publish MusicPort.App/MusicPort.App.csproj --configuration Release --no-restore --runtime win-x64 --self-contained false -p:PublishSingleFile=true -o artifacts/MusicPort
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicPort-win-x64
+          path: artifacts/MusicPort/**
+          if-no-files-found: error
