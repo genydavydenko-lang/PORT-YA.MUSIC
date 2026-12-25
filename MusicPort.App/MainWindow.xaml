@@ -1,5 +1,5 @@
 <Window x:Class="MusicPort.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="MusicPort" Height="720" Width="1120" MinHeight="620" MinWidth="900" Background="{StaticResource Bg}" Foreground="#F1F7F5">
+ Title="MusicPort" Height="760" Width="1120" MinHeight="660" MinWidth="900" Background="{StaticResource Bg}" Foreground="#F1F7F5">
  <Grid Margin="18">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <DockPanel Grid.Row="0" Margin="0,0,0,14">
@@ -17,7 +17,7 @@
      <StackPanel DockPanel.Dock="Top">
       <TextBlock Text="БИБЛИОТЕКА" Foreground="{StaticResource Muted}" FontSize="11" Margin="8,4,0,10"/>
       <Button Content="Мои плейлисты" Click="Playlists_Click"/>
-      <Button Content="Моя волна" Click="Wave_Click"/>
+      <Button Content="Моя волна" Click="Wave_Click" Background="{StaticResource Accent}" Foreground="#10201D"/>
       <Button Content="Обновить" Click="Refresh_Click"/>
      </StackPanel>
      <TextBlock x:Name="SidebarStatus" Text="Войдите, чтобы загрузить библиотеку." TextWrapping="Wrap" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="8"/>
@@ -40,12 +40,22 @@
    </Border>
   </Grid>
   <Border Grid.Row="2" Background="#1A2427" CornerRadius="12" Padding="12" Margin="0,14,0,0">
-   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
-    <StackPanel><TextBlock x:Name="NowTitle" Text="Ничего не играет" FontWeight="SemiBold"/><TextBlock x:Name="NowArtist" Text="MusicPort player" Foreground="{StaticResource Muted}" FontSize="12"/></StackPanel>
-    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-     <Button Content="Пред." Click="Previous_Click"/><Button x:Name="PlayPauseButton" Content="▶" Click="PlayPause_Click"/><Button Content="След." Click="Next_Click"/>
-    </StackPanel>
-    <TextBlock x:Name="PlayerStatus" Grid.Column="2" Text="Плеер готов" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextAlignment="Right"/>
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid Grid.Row="0">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
+     <StackPanel VerticalAlignment="Center"><TextBlock x:Name="NowTitle" Text="Ничего не играет" FontWeight="SemiBold"/><TextBlock x:Name="NowArtist" Text="MusicPort player" Foreground="{StaticResource Muted}" FontSize="12"/></StackPanel>
+     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+      <Button Content="Пред." Click="Previous_Click"/><Button x:Name="PlayPauseButton" Content="▶" Click="PlayPause_Click"/><Button Content="След." Click="Next_Click"/>
+     </StackPanel>
+     <TextBlock x:Name="PlayerStatus" Grid.Column="2" Text="Плеер готов" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextAlignment="Right"/>
+    </Grid>
+    <Grid Grid.Row="1" Margin="0,8,0,0">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBlock x:Name="ElapsedLabel" Text="0:00" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
+     <Slider x:Name="ProgressSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="0" PreviewMouseLeftButtonDown="ProgressSlider_MouseDown" PreviewMouseLeftButtonUp="ProgressSlider_MouseUp" VerticalAlignment="Center"/>
+     <TextBlock x:Name="DurationLabel" Grid.Column="2" Text="0:00" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>
+    </Grid>
    </Grid>
   </Border>
  </Grid>
