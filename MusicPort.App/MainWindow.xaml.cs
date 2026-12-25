@@ -541,7 +541,7 @@ public partial class MainWindow : Window
 
     private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_queueIndex >= 0 && _player.Length > 0) _isSeeking = true;
+        if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0)) _isSeeking = true;
     }
 
     private void ProgressSlider_MouseUp(object sender, MouseButtonEventArgs e)
@@ -551,9 +551,10 @@ public partial class MainWindow : Window
         {
             try
             {
-                if (_queueIndex >= 0 && _player.Length > 0)
+                if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0))
                 {
-                    _player.Time = (long)Math.Clamp(ProgressSlider.Value, 0, _player.Length);
+                    var duration = _queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length;
+                    _player.Time = (long)Math.Clamp(ProgressSlider.Value, 0, duration);
                     ElapsedLabel.Text = FormatTime(_player.Time / 1000);
                 }
             }
