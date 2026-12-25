@@ -222,21 +222,25 @@ public partial class MainWindow : Window
             var exePath = Environment.ProcessPath ?? Path.Combine(appPath, "MusicPort.exe");
             var processId = Environment.ProcessId;
             var scriptPath = Path.Combine(Path.GetTempPath(), $"MusicPort-update-{Guid.NewGuid():N}.ps1");
-            var script = $"""
+            var script = """
                 $ErrorActionPreference = 'Stop'
-                $processId = {processId}
-                $zip = '{zipPath.Replace("'", "''")}'
-                $destination = '{appPath.Replace("'", "''")}'
-                $exe = '{exePath.Replace("'", "''")}'
-                while (Get-Process -Id $processId -ErrorAction SilentlyContinue) {{ Start-Sleep -Seconds 1 }}
-                try {{
+                $processId = __PROCESS_ID__
+                $zip = '__ZIP_PATH__'
+                $destination = '__APP_PATH__'
+                $exe = '__EXE_PATH__'
+                while (Get-Process -Id $processId -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 1 }
+                try {
                     Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
                     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
                     Start-Process -FilePath $exe
-                }} catch {{
+                } catch {
                     Add-Content -LiteralPath (Join-Path $env:TEMP 'MusicPort-update-error.log') -Value $_.ToString()
-                }}
-                """;
+                }
+                """
+                .Replace("__PROCESS_ID__", processId.ToString())
+                .Replace("__ZIP_PATH__", zipPath.Replace("'", "''"))
+                .Replace("__APP_PATH__", appPath.Replace("'", "''"))
+                .Replace("__EXE_PATH__", exePath.Replace("'", "''"));
             await File.WriteAllTextAsync(scriptPath, script);
             Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"")
             {
