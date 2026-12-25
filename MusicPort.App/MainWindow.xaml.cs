@@ -1,3 +1,4 @@
+using System.IO;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
@@ -409,7 +410,7 @@ public partial class MainWindow : Window
     private async Task EnsureWaveQueueSafelyAsync()
     {
         try { await EnsureWaveQueueAsync(); }
-        catch (Exception ex) { Dispatcher.BeginInvoke(() => SidebarStatus.Text = "Не удалось подгрузить продолжение волны: " + ex.Message); }
+        catch (Exception ex) { _ = Dispatcher.BeginInvoke(() => SidebarStatus.Text = "Не удалось подгрузить продолжение волны: " + ex.Message); }
     }
 
     private async Task AdvanceAfterNaturalEndAsync()
