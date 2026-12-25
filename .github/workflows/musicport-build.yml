@@ -50,10 +50,19 @@ jobs:
             artifacts/MusicPort/**
             artifacts/MusicPort-win-x64.zip
           if-no-files-found: error
-      - name: Publish GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: MusicPort ${{ github.ref_name }}
-          generate_release_notes: true
-          files: artifacts/MusicPort-win-x64.zip
+      - name: Publish versioned GitHub release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $project = [xml](Get-Content "MusicPort.App/MusicPort.App.csproj")
+          $version = $project.Project.PropertyGroup.Version | Select-Object -First 1
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "Version is missing in MusicPort.App.csproj" }
+          $tag = "v$version"
+          gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; keeping the published release."
+          } else {
+            gh release create $tag "artifacts/MusicPort-win-x64.zip" --title "MusicPort $tag" --generate-notes
+          }
