@@ -21,7 +21,17 @@ jobs:
       - name: Build
         run: dotnet build MusicPort.App/MusicPort.App.csproj --configuration Release --runtime win-x64 --no-restore
       - name: Publish self-contained Windows app
-        run: dotnet publish MusicPort.App/MusicPort.App.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts/MusicPort
+        run: dotnet publish MusicPort.App/MusicPort.App.csproj --configuration Release --runtime win-x64 --self-contained true --no-restore -p:PublishSingleFile=false -o artifacts/MusicPort
+      - name: Verify VLC native runtime
+        shell: pwsh
+        run: |
+          $vlc = "artifacts/MusicPort/libvlc/win-x64"
+          if (!(Test-Path "$vlc/libvlc.dll") -or !(Test-Path "$vlc/libvlccore.dll")) {
+            Write-Host "Published files:"
+            Get-ChildItem artifacts/MusicPort -Recurse | Select-Object -ExpandProperty FullName
+            throw "LibVLC native runtime is missing from the publish output."
+          }
+          Write-Host "LibVLC native runtime found."
       - name: Upload build
         uses: actions/upload-artifact@v4
         with:
