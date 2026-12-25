@@ -1,8 +1,10 @@
-using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Net.Http;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using LibVLCSharp.Shared;
 using YandexMusic;
@@ -16,34 +18,41 @@ namespace MusicPort;
 public partial class MainWindow : Window
 {
     private const string WaveStation = "user:onyourwave";
+    private const string ReleasesApi = "https://api.github.com/repos/genydavydenko-lang/PORT-YA.MUSIC/releases/latest";
+    private const string CurrentVersion = "1.1.0";
+    private static readonly HttpClient Http = CreateHttpClient();
+    private static readonly Random Random = new();
+
     private readonly LocalDatabase _database = new();
-    private readonly ObservableCollection<DisplayItem> _items = [];
+    private readonly System.Collections.ObjectModel.ObservableCollection<DisplayItem> _items = [];
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
     private readonly List<Track> _queue = [];
     private readonly Dictionary<string, string> _waveBatchIds = [];
+    private readonly SemaphoreSlim _playlistLoadGate = new(1, 1);
     private YandexMusicClient? _client;
     private Media? _currentMedia;
     private long _uid;
     private int _queueIndex = -1;
     private int _playRequest;
     private bool _isWave;
-    private bool _paused;
     private bool _isAdvancing;
     private bool _isSeeking;
     private bool _ignoreSelection;
-    private string? _currentBatchId;
+    private bool _shuffle;
+    private string? _currentPlaylistCoverUrl;
 
     public MainWindow()
     {
         Core.Initialize();
         _libVlc = new LibVLC("--no-video", "--quiet");
         _player = new LibVLCSharp.Shared.MediaPlayer(_libVlc) { Volume = 85 };
-        _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _progressTimer.Tick += (_, _) => UpdateProgress();
         InitializeComponent();
         ItemsList.ItemsSource = _items;
+        VolumeSlider.Value = 85;
 
         _player.EndReached += (_, _) => Dispatcher.BeginInvoke(() => _ = AdvanceAfterNaturalEndAsync());
         _player.EncounteredError += (_, _) => Dispatcher.BeginInvoke(() =>
@@ -55,6 +64,11 @@ public partial class MainWindow : Window
         {
             PlayerStatus.Text = _isWave ? "Моя волна · эфир" : "Воспроизведение";
             PlayPauseButton.Content = "Ⅱ";
+        });
+        _player.Paused += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            PlayerStatus.Text = "Пауза";
+            PlayPauseButton.Content = "▶";
         });
 
         Loaded += async (_, _) =>
@@ -83,7 +97,16 @@ public partial class MainWindow : Window
             _currentMedia?.Dispose();
             _player.Dispose();
             _libVlc.Dispose();
+            _playlistLoadGate.Dispose();
         };
+    }
+
+    private static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicPort-Desktop/1.1");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return client;
     }
 
     private async void Login_Click(object sender, RoutedEventArgs e)
@@ -108,7 +131,7 @@ public partial class MainWindow : Window
             TokenStore.Save(token.AccessToken);
             await LoadAccountAsync();
         }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "MusicPort", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        catch (Exception ex) { ShowError(ex); }
         finally { LoginButton.IsEnabled = true; }
     }
 
@@ -127,15 +150,25 @@ public partial class MainWindow : Window
     private async Task LoadPlaylistsAsync()
     {
         if (_client is null || _uid == 0) return;
-        _isWave = false;
-        _items.Clear();
-        ItemsList.SelectedIndex = -1;
-        PageTitle.Text = "Мои плейлисты";
-        PageSubtitle.Text = "Плейлисты вашего аккаунта Яндекс Музыки.";
-        var playlists = await _client.Playlists.GetByUserAsync(_uid.ToString());
-        foreach (var playlist in playlists)
-            _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков", playlist));
-        SidebarStatus.Text = $"Загружено плейлистов: {playlists.Count}";
+        await _playlistLoadGate.WaitAsync();
+        try
+        {
+            _isWave = false;
+            _items.Clear();
+            ItemsList.SelectedIndex = -1;
+            PageTitle.Text = "Мои плейлисты";
+            PageSubtitle.Text = "Плейлисты вашего аккаунта Яндекс Музыки.";
+            var playlists = await _client.Playlists.GetByUserAsync(_uid.ToString());
+            var unique = playlists
+                .GroupBy(p => (p.Uid, p.Kind))
+                .Select(g => g.First())
+                .ToList();
+            _items.Clear();
+            foreach (var playlist in unique)
+                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков", playlist));
+            SidebarStatus.Text = $"Загружено плейлистов: {unique.Count}";
+        }
+        finally { _playlistLoadGate.Release(); }
     }
 
     private async void Playlists_Click(object sender, RoutedEventArgs e)
@@ -144,10 +177,81 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError(ex); }
     }
 
-    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    private async void UpdateApp_Click(object sender, RoutedEventArgs e)
     {
-        try { await LoadPlaylistsAsync(); }
-        catch (Exception ex) { ShowError(ex); }
+        UpdateAppButton.IsEnabled = false;
+        try
+        {
+            PlayerStatus.Text = "Проверяем обновления…";
+            using var response = await Http.GetAsync(ReleasesApi);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                MessageBox.Show("Пока нет опубликованных релизов MusicPort. Новые сборки появятся здесь после публикации версии.", "Обновление MusicPort", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var root = json.RootElement;
+            var tag = root.GetProperty("tag_name").GetString() ?? "";
+            var latestText = tag.TrimStart('v', 'V');
+            if (!Version.TryParse(latestText, out var latest) || !Version.TryParse(CurrentVersion, out var current))
+                throw new InvalidOperationException($"Не удалось определить версию релиза: {tag}");
+            if (latest <= current)
+            {
+                MessageBox.Show($"Установлена последняя версия MusicPort ({CurrentVersion}).", "Обновление MusicPort", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var assets = root.GetProperty("assets").EnumerateArray();
+            var asset = assets.FirstOrDefault(a => string.Equals(a.GetProperty("name").GetString(), "MusicPort-win-x64.zip", StringComparison.OrdinalIgnoreCase));
+            if (asset.ValueKind == JsonValueKind.Undefined)
+                throw new InvalidOperationException($"Найдена версия {tag}, но в релизе нет архива MusicPort-win-x64.zip.");
+            var downloadUrl = asset.GetProperty("browser_download_url").GetString();
+            if (string.IsNullOrWhiteSpace(downloadUrl)) throw new InvalidOperationException("GitHub не вернул ссылку на архив обновления.");
+
+            var answer = MessageBox.Show($"Доступна версия {tag}. Скачать и установить её сейчас? Приложение перезапустится.", "Обновление MusicPort", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes) return;
+
+            PlayerStatus.Text = "Скачиваем обновление…";
+            var zipPath = Path.Combine(Path.GetTempPath(), $"MusicPort-update-{Guid.NewGuid():N}.zip");
+            await using (var stream = await Http.GetStreamAsync(downloadUrl))
+            await using (var file = File.Create(zipPath))
+                await stream.CopyToAsync(file);
+
+            var appPath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            var exePath = Environment.ProcessPath ?? Path.Combine(appPath, "MusicPort.exe");
+            var processId = Environment.ProcessId;
+            var scriptPath = Path.Combine(Path.GetTempPath(), $"MusicPort-update-{Guid.NewGuid():N}.ps1");
+            var script = $"""
+                $ErrorActionPreference = 'Stop'
+                $processId = {processId}
+                $zip = '{zipPath.Replace("'", "''")}'
+                $destination = '{appPath.Replace("'", "''")}'
+                $exe = '{exePath.Replace("'", "''")}'
+                while (Get-Process -Id $processId -ErrorAction SilentlyContinue) {{ Start-Sleep -Seconds 1 }}
+                try {{
+                    Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
+                    Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+                    Start-Process -FilePath $exe
+                }} catch {{
+                    Add-Content -LiteralPath (Join-Path $env:TEMP 'MusicPort-update-error.log') -Value $_.ToString()
+                }}
+                """;
+            await File.WriteAllTextAsync(scriptPath, script);
+            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            PlayerStatus.Text = "Устанавливаем обновление…";
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            PlayerStatus.Text = "Не удалось проверить обновления";
+            ShowError(ex);
+        }
+        finally { UpdateAppButton.IsEnabled = true; }
     }
 
     private async void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -163,11 +267,13 @@ public partial class MainWindow : Window
         try
         {
             _isWave = false;
+            _currentPlaylistCoverUrl = playlist.Cover?.Uri ?? playlist.OgImage;
             var full = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
             if (full is null) return;
             _items.Clear();
             PageTitle.Text = full.Title;
             PageSubtitle.Text = $"{full.TrackCount} треков · ревизия {full.Revision}";
+            _currentPlaylistCoverUrl = full.Cover?.Uri ?? full.OgImage ?? _currentPlaylistCoverUrl;
             _queue.Clear();
             _queue.AddRange(full.Tracks.Where(t => t.Track is not null).Select(t => t.Track!));
             _queueIndex = -1;
@@ -177,8 +283,6 @@ public partial class MainWindow : Window
         catch (Exception ex) { ShowError(ex); }
     }
 
-    // One click starts the personalized station. Rotor supplies a rolling queue;
-    // each next request is chained from the track that just played.
     private async void Wave_Click(object sender, RoutedEventArgs e)
     {
         if (_client is null || !_client.Authentication.IsAuthenticated)
@@ -189,6 +293,7 @@ public partial class MainWindow : Window
         try
         {
             _isWave = true;
+            _currentPlaylistCoverUrl = null;
             _queue.Clear();
             _waveBatchIds.Clear();
             _queueIndex = -1;
@@ -218,7 +323,6 @@ public partial class MainWindow : Window
             _waveBatchIds[track.Id] = batch.BatchId;
             _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track));
         }
-        _currentBatchId = batch.BatchId;
     }
 
     private async Task EnsureWaveQueueAsync()
@@ -243,7 +347,7 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("Яндекс не выдал ссылку на полный аудиопоток. Проверьте подписку и доступность трека.");
             var media = new Media(_libVlc, new Uri(url));
             media.AddOption(":http-reconnect");
-            media.AddOption(":network-caching=1500");
+            media.AddOption(":network-caching=1200");
             _player.Stop();
             var previousMedia = _currentMedia;
             _currentMedia = media;
@@ -256,10 +360,11 @@ public partial class MainWindow : Window
             previousMedia?.Dispose();
 
             _queueIndex = index;
-            _paused = false;
+            UpdatePauseState(false);
             NowTitle.Text = track.Title;
             NowArtist.Text = string.Join(", ", track.Artists.Select(a => a.Name));
-            PlayerStatus.Text = _isWave ? "Моя волна · запуск…" : "Подключаемся…";
+            SetNowCover(_isWave ? track.CoverUri ?? track.OgImage : _currentPlaylistCoverUrl ?? track.CoverUri ?? track.OgImage);
+            PlayerStatus.Text = _isWave ? "Моя волна · подключение…" : "Подключаемся…";
             PlayPauseButton.Content = "Ⅱ";
             DurationLabel.Text = FormatTime(track.DurationMs / 1000);
             ElapsedLabel.Text = "0:00";
@@ -276,18 +381,31 @@ public partial class MainWindow : Window
             if (_isWave && _client is not null)
             {
                 _waveBatchIds.TryGetValue(track.Id, out var batchId);
-                await _client.Radio.SendStationFeedbackTrackStartedAsync(WaveStation, track.Id, batchId);
-                _ = EnsureWaveQueueAsync();
+                _ = SendWaveTrackStartedSafelyAsync(track.Id, batchId);
+                _ = EnsureWaveQueueSafelyAsync();
             }
         }
         catch (Exception ex)
         {
+            _ignoreSelection = false;
             if (requestId == _playRequest)
             {
                 PlayerStatus.Text = "Не удалось воспроизвести";
                 MessageBox.Show(ex.Message, "MusicPort · плеер", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
+    }
+
+    private async Task SendWaveTrackStartedSafelyAsync(string trackId, string? batchId)
+    {
+        try { if (_client is not null) await _client.Radio.SendStationFeedbackTrackStartedAsync(WaveStation, trackId, batchId); }
+        catch { /* Feedback must never block player controls. */ }
+    }
+
+    private async Task EnsureWaveQueueSafelyAsync()
+    {
+        try { await EnsureWaveQueueAsync(); }
+        catch (Exception ex) { Dispatcher.BeginInvoke(() => SidebarStatus.Text = "Не удалось подгрузить продолжение волны: " + ex.Message); }
     }
 
     private async Task AdvanceAfterNaturalEndAsync()
@@ -300,8 +418,12 @@ public partial class MainWindow : Window
             {
                 var finished = _queue[_queueIndex];
                 _waveBatchIds.TryGetValue(finished.Id, out var batchId);
-                await _client.Radio.SendStationFeedbackTrackFinishedAsync(WaveStation, finished.Id,
-                    Math.Max(0, finished.DurationMs / 1000d), batchId);
+                try
+                {
+                    await _client.Radio.SendStationFeedbackTrackFinishedAsync(WaveStation, finished.Id,
+                        Math.Max(0, finished.DurationMs / 1000d), batchId);
+                }
+                catch { /* Radio feedback is non-critical. */ }
             }
             await NextTrackAsync(false);
         }
@@ -311,19 +433,34 @@ public partial class MainWindow : Window
 
     private async Task NextTrackAsync(bool reportSkip = true)
     {
-        if (_queueIndex < 0) return;
+        if (_queueIndex < 0 || _queue.Count == 0) return;
         if (reportSkip && _isWave && _client is not null)
         {
             var current = _queue[_queueIndex];
             _waveBatchIds.TryGetValue(current.Id, out var batchId);
-            await _client.Radio.SendStationFeedbackSkipAsync(WaveStation, current.Id,
-                Math.Max(0, _player.Time / 1000d), batchId);
+            try
+            {
+                await _client.Radio.SendStationFeedbackSkipAsync(WaveStation, current.Id,
+                    Math.Max(0, _player.Time / 1000d), batchId);
+            }
+            catch { /* Feedback must not stop skipping. */ }
         }
+
         if (_isWave && _queue.Count - _queueIndex <= 2)
             await EnsureWaveQueueAsync();
-        var next = _queueIndex + 1;
-        if (next < _queue.Count) await PlayTrackAtAsync(next);
-        else PlayerStatus.Text = "Волна ожидает следующую подборку";
+
+        if (_isWave || _shuffle)
+        {
+            if (_queue.Count <= 1) { PlayerStatus.Text = "Ожидаем следующую композицию…"; return; }
+            int next;
+            do { next = Random.Next(_queue.Count); } while (next == _queueIndex);
+            await PlayTrackAtAsync(next);
+            return;
+        }
+
+        var sequential = _queueIndex + 1;
+        if (sequential < _queue.Count) await PlayTrackAtAsync(sequential);
+        else PlayerStatus.Text = "Плейлист завершён";
     }
 
     private async void Next_Click(object sender, RoutedEventArgs e)
@@ -340,21 +477,51 @@ public partial class MainWindow : Window
 
     private void PlayPause_Click(object sender, RoutedEventArgs e)
     {
-        if (_queueIndex < 0) return;
-        if (!_paused)
+        if (_queueIndex < 0 || _currentMedia is null) return;
+        var shouldPause = _player.IsPlaying;
+        _player.SetPause(shouldPause);
+        UpdatePauseState(shouldPause);
+    }
+
+    private void UpdatePauseState(bool paused)
+    {
+        PlayPauseButton.Content = paused ? "▶" : "Ⅱ";
+        if (paused) PlayerStatus.Text = "Пауза";
+        else PlayerStatus.Text = _isWave ? "Моя волна · эфир" : "Воспроизведение";
+    }
+
+    private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_player is not null) _player.Volume = (int)Math.Clamp(e.NewValue, 0, 100);
+    }
+
+    private void ShuffleButton_Click(object sender, RoutedEventArgs e)
+    {
+        _shuffle = ShuffleButton.IsChecked == true;
+        ShuffleButton.Content = _shuffle ? "Случайно: вкл." : "По порядку";
+    }
+
+    private void SetNowCover(string? coverTemplate)
+    {
+        try
         {
-            _player.Pause();
-            _paused = true;
-            PlayPauseButton.Content = "▶";
-            PlayerStatus.Text = "Пауза";
+            if (string.IsNullOrWhiteSpace(coverTemplate))
+            {
+                NowCover.Source = null;
+                return;
+            }
+            var url = coverTemplate.Replace("%%", "200x200");
+            if (url.StartsWith("//", StringComparison.Ordinal)) url = "https:" + url;
+            else if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) url = "https://" + url.TrimStart('/');
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.UriSource = new Uri(url);
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 96;
+            bitmap.EndInit();
+            NowCover.Source = bitmap;
         }
-        else
-        {
-            _player.Play();
-            _paused = false;
-            PlayPauseButton.Content = "Ⅱ";
-            PlayerStatus.Text = _isWave ? "Моя волна · эфир" : "Воспроизведение";
-        }
+        catch { NowCover.Source = null; }
     }
 
     private void UpdateProgress()
@@ -366,26 +533,35 @@ public partial class MainWindow : Window
         if (duration > 0)
         {
             ProgressSlider.Maximum = duration;
-            ProgressSlider.Value = Math.Min(position, duration);
+            ProgressSlider.Value = Math.Clamp(position, 0, duration);
             DurationLabel.Text = FormatTime(duration / 1000);
         }
         ElapsedLabel.Text = FormatTime(position / 1000);
     }
 
-    private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e) => _isSeeking = true;
+    private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_queueIndex >= 0 && _player.Length > 0) _isSeeking = true;
+    }
 
     private void ProgressSlider_MouseUp(object sender, MouseButtonEventArgs e)
     {
-        if (_queueIndex >= 0)
+        if (!_isSeeking) return;
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            _player.Time = (long)ProgressSlider.Value;
-            ElapsedLabel.Text = FormatTime(_player.Time / 1000);
-        }
-        _isSeeking = false;
+            try
+            {
+                if (_queueIndex >= 0 && _player.Length > 0)
+                {
+                    _player.Time = (long)Math.Clamp(ProgressSlider.Value, 0, _player.Length);
+                    ElapsedLabel.Text = FormatTime(_player.Time / 1000);
+                }
+            }
+            finally { _isSeeking = false; }
+        }), DispatcherPriority.Background);
     }
 
-    private static string FormatTime(long seconds)
-        => $"{seconds / 60}:{seconds % 60:00}";
+    private static string FormatTime(long seconds) => $"{seconds / 60}:{seconds % 60:00}";
 
     private void Logout_Click(object sender, RoutedEventArgs e)
     {
@@ -400,6 +576,9 @@ public partial class MainWindow : Window
         _queue.Clear();
         _items.Clear();
         _queueIndex = -1;
+        NowTitle.Text = "Ничего не играет";
+        NowArtist.Text = "MusicPort player";
+        NowCover.Source = null;
         SetSignedOut();
     }
 
