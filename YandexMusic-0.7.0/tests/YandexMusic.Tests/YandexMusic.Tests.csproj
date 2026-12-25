@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\YandexMusic\YandexMusic.csproj" />
+    <ProjectReference Include="..\..\src\YandexMusic.Ynison\YandexMusic.Ynison.csproj" />
+    <ProjectReference Include="..\..\src\YandexMusic.Quasar\YandexMusic.Quasar.csproj" />
+    <ProjectReference Include="..\..\src\YandexMusic.DependencyInjection\YandexMusic.DependencyInjection.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Linked rather than referenced: the player is a single-TFM, Windows-flavoured exe, but its
+         redaction is plain string work and it is what decides whether a shared log leaks a token. -->
+    <Compile Include="..\..\samples\YandexMusicTerminal\AppPaths.cs" Link="AppPaths.cs" />
+    <Compile Include="..\..\samples\YandexMusicTerminal\Diagnostics\Redaction.cs" Link="Diagnostics\Redaction.cs" />
+    <Compile Include="..\..\samples\YandexMusicTerminal\Diagnostics\UpdateChecker.cs" Link="Diagnostics\UpdateChecker.cs" />
+    <Compile Include="..\..\samples\YandexMusicTerminal\Diagnostics\Updater.cs" Link="Diagnostics\Updater.cs" />
+  </ItemGroup>
+
+</Project>
