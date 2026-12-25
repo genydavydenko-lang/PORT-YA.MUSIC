@@ -114,9 +114,17 @@ public partial class MainWindow : Window
 
     private async void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_client is null || ItemsList.SelectedItem is not DisplayItem item || item.Payload is not Playlist playlist) return;
+        if (_client is null || ItemsList.SelectedItem is not DisplayItem item) return;
+        if (item.Payload is Track selectedTrack)
+        {
+            var trackIndex = _queue.FindIndex(t => t.Id == selectedTrack.Id);
+            if (trackIndex >= 0) await PlayTrackAtAsync(trackIndex);
+            return;
+        }
+        if (item.Payload is not Playlist playlist) return;
         try
         {
+            _isWave = false;
             var full = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
             if (full is null) return;
             _items.Clear();
@@ -182,8 +190,8 @@ public partial class MainWindow : Window
     }
 
     private async void Next_Click(object sender, RoutedEventArgs e) => await NextTrackAsync();
-    private async void Previous_Click(object sender, RoutedEventArgs e) => await PlayTrackAtAsync(Math.Max(0, _queueIndex - 1));
-    private async void Previous_Click(object sender, RoutedEventArgs e) { await PlayTrackAtAsync(Math.Max(0, _queueIndex - 1)); }
+    private async void Previous_Click(object sender, RoutedEventArgs e)
+        => await PlayTrackAtAsync(Math.Max(0, _queueIndex - 1));
 
     private async Task NextTrackAsync()
     {
