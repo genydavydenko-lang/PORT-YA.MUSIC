@@ -22,6 +22,7 @@ namespace MusicPort;
 public partial class MainWindow : Window
 {
     private const string WaveStation = "user:onyourwave";
+    private string _currentRadioStation = WaveStation;
     private const string ReleasesApi = "https://api.github.com/repos/genydavydenko-lang/PORT-YA.MUSIC/releases/latest";
     private static readonly string CurrentVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
     private static readonly HttpClient Http = CreateHttpClient();
@@ -639,6 +640,7 @@ public partial class MainWindow : Window
         {
             _isWave = true;
             _isLocalPlayback = false;
+            _currentRadioStation = WaveStation;
             _currentPlaylistCoverUrl = null;
             _queue.Clear();
             _directLinkTasks.Clear();
@@ -679,7 +681,7 @@ public partial class MainWindow : Window
     {
         if (!_isWave || _client is null || _queue.Count - _queueIndex > 2) return;
         var lastTrackId = _queueIndex >= 0 && _queueIndex < _queue.Count ? _queue[_queueIndex].Id : null;
-        var batch = await _client.Radio.GetStationTracksAsync(WaveStation, queue: lastTrackId);
+        var batch = await _client.Radio.GetStationTracksAsync(_currentRadioStation, queue: lastTrackId);
         if (batch is not null) AppendWaveBatch(batch);
     }
 
@@ -1012,6 +1014,7 @@ public partial class MainWindow : Window
             AddMenuTask(menu, "Нравится", () => SetTrackLikeAsync(track, true));
             AddMenuTask(menu, "Не нравится", () => SetTrackLikeAsync(track, false));
             AddMenuTask(menu, "Трейлер", () => PlayTrailerAsync(track));
+            AddMenuTask(menu, "Моя волна по треку", () => PlayTrackWaveAsync(track));
             AddMenuTask(menu, "Показать текст песни", () => ShowLyricsAsync(track));
             menu.Items.Add(new Separator());
 
@@ -1138,6 +1141,29 @@ public partial class MainWindow : Window
             at: current.TrackCount, revision: current.Revision);
         if (updated is null) throw new InvalidOperationException("Яндекс не подтвердил добавление трека.");
         SidebarStatus.Text = $"«{track.Title}» добавлен в «{playlist.Title}».";
+    }
+
+    private async Task PlayTrackWaveAsync(Track track)
+    {
+        if (_client is null) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var station = $"track:{track.Id}";
+        var batch = await _client.Radio.GetStationTracksAsync(station);
+        if (batch is null || batch.Sequence.Count == 0)
+            throw new InvalidOperationException("Яндекс не вернул волну для этой композиции.");
+
+        _currentRadioStation = station;
+        _isWave = true;
+        _isLocalPlayback = false;
+        _queue.Clear();
+        _items.Clear();
+        _waveBatchIds.Clear();
+        _queueIndex = -1;
+        SetPlaylistHeader(null);
+        PageTitle.Text = "Моя волна по треку";
+        PageSubtitle.Text = $"На основе «{track.Title}»";
+        AppendWaveBatch(batch);
+        if (_queue.Count == 0) throw new InvalidOperationException("В подборке нет доступных композиций.");
+        await PlayTrackAtAsync(0);
     }
 
     private async Task PlayTrailerAsync(Track track)
@@ -1702,7 +1728,7 @@ public partial class MainWindow : Window
         try
         {
             if (_client is not null)
-                await _client.Radio.SendStationFeedbackTrackFinishedAsync(WaveStation, trackId, Math.Max(0, durationMs / 1000d), batchId);
+                await _client.Radio.SendStationFeedbackTrackFinishedAsync(_currentRadioStation, trackId, Math.Max(0, durationMs / 1000d), batchId);
         }
         catch { }
     }
@@ -1712,7 +1738,7 @@ public partial class MainWindow : Window
         try
         {
             if (_client is not null)
-                await _client.Radio.SendStationFeedbackSkipAsync(WaveStation, trackId, Math.Max(0, elapsedMs / 1000d), batchId);
+                await _client.Radio.SendStationFeedbackSkipAsync(_currentRadioStation, trackId, Math.Max(0, elapsedMs / 1000d), batchId);
         }
         catch { }
     }
