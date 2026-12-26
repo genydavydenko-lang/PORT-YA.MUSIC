@@ -1338,7 +1338,7 @@ public partial class MainWindow : Window
         var accepted = false;
         var ok = new Button { Content = "Сохранить", IsDefault = true, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
         var cancel = new Button { Content = "Отмена", IsCancel = true, Padding = new Thickness(14, 6, 14, 6) };
-        ok.Click += (_, _) => { accepted = true; dialog.DialogResult = true; dialog.Close(); };
+        ok.Click += (_, _) => { accepted = true; dialog.DialogResult = true; };
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         root.Children.Add(buttons);
@@ -1429,9 +1429,14 @@ public partial class MainWindow : Window
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = panel };
         window.Content = scroll;
 
-        if (timedLines.Count == 0)
+        var isCurrentTrack = !_isLocalPlayback && _queueIndex >= 0 &&
+            _queueIndex < _queue.Count && _queue[_queueIndex].Id == track.Id;
+        if (timedLines.Count == 0 || !isCurrentTrack)
         {
-            panel.Children.Add(new TextBlock { Text = lyrics, FontSize = 17, TextWrapping = TextWrapping.Wrap, LineHeight = 30 });
+            var displayLyrics = timedLines.Count == 0
+                ? lyrics
+                : string.Join(Environment.NewLine + Environment.NewLine, timedLines.Select(line => line.Text));
+            panel.Children.Add(new TextBlock { Text = displayLyrics, FontSize = 17, TextWrapping = TextWrapping.Wrap, LineHeight = 30 });
         }
         else
         {
