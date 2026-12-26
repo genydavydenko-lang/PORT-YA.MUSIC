@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using LibVLCSharp.Shared;
@@ -45,6 +46,7 @@ public partial class MainWindow : Window
     private DateTime _ignoreProgressUntilUtc = DateTime.MinValue;
     private bool _ignoreSelection;
     private bool _shuffle;
+    private string _streamQuality = "hq";
     private string? _currentPlaylistCoverUrl;
 
     public MainWindow()
@@ -581,6 +583,149 @@ public partial class MainWindow : Window
         if (_player is not null) _player.Volume = (int)Math.Clamp(e.NewValue, 0, 100);
     }
 
+    private void QualityComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (QualityComboBox.SelectedItem is not ComboBoxItem selected || selected.Tag is not string quality || quality == _streamQuality)
+            return;
+
+        _streamQuality = quality;
+        _directLinkTasks.Clear();
+        SidebarStatus.Text = $"Качество потока: {selected.Content}. Новое качество применится со следующего трека.";
+    }
+
+    private void Mixer_Click(object sender, RoutedEventArgs e)
+    {
+        using var probe = new Equalizer();
+        var bandCount = (int)probe.BandCount;
+        var window = new Window
+        {
+            Title = "MusicPort · Профессиональный микшер",
+            Owner = this,
+            Width = 560,
+            Height = 620,
+            MinWidth = 500,
+            MinHeight = 520,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.FromRgb(25, 35, 38)),
+            Foreground = Brushes.White
+        };
+
+        var root = new StackPanel { Margin = new Thickness(18) };
+        root.Children.Add(new TextBlock
+        {
+            Text = "ЗВУКОВОЙ МИКШЕР",
+            FontSize = 20,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(80, 220, 180)),
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+
+        var presetRow = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        presetRow.Children.Add(new TextBlock { Text = "Пресет", Width = 90, VerticalAlignment = VerticalAlignment.Center });
+        var presets = new ComboBox { MinWidth = 260, Height = 30, VerticalContentAlignment = VerticalAlignment.Center };
+        for (uint i = 0; i < probe.PresetCount; i++)
+            presets.Items.Add(new ComboBoxItem { Content = probe.PresetName(i) ?? $"Пресет {i + 1}", Tag = i });
+        presets.SelectedIndex = 0;
+        presetRow.Children.Add(presets);
+        root.Children.Add(presetRow);
+
+        var enabled = new CheckBox { Content = "Эквалайзер включён", IsChecked = true, Margin = new Thickness(0, 0, 0, 12) };
+        root.Children.Add(enabled);
+
+        var preampRow = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+        preampRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
+        preampRow.ColumnDefinitions.Add(new ColumnDefinition());
+        preampRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+        preampRow.Children.Add(new TextBlock { Text = "Предусиление", VerticalAlignment = VerticalAlignment.Center });
+        var preamp = new Slider { Minimum = -12, Maximum = 12, Value = 0, TickFrequency = 1, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(preamp, 1);
+        preampRow.Children.Add(preamp);
+        var preampValue = new TextBlock { Text = "0 dB", VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+        Grid.SetColumn(preampValue, 2);
+        preampRow.Children.Add(preampValue);
+        root.Children.Add(preampRow);
+
+        var bandSliders = new List<Slider>();
+        var bandsPanel = new StackPanel();
+        for (var i = 0; i < bandCount; i++)
+        {
+            var frequency = probe.BandFrequency((uint)i);
+            var frequencyText = frequency >= 1000 ? $"{frequency / 1000:0.#} kHz" : $"{frequency:0} Hz";
+            var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            row.Children.Add(new TextBlock { Text = frequencyText, VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Color.FromRgb(180, 195, 195)) });
+            var slider = new Slider { Minimum = -12, Maximum = 12, Value = 0, TickFrequency = 1, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(slider, 1);
+            row.Children.Add(slider);
+            var value = new TextBlock { Text = "0 dB", VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+            Grid.SetColumn(value, 2);
+            row.Children.Add(value);
+            slider.ValueChanged += (_, args) =>
+            {
+                value.Text = $"{args.NewValue:+0.0;-0.0;0.0} dB";
+                if (!syncing) ApplyEqualizer();
+            };
+            bandSliders.Add(slider);
+            bandsPanel.Children.Add(row);
+        }
+        root.Children.Add(new TextBlock { Text = "Частотные полосы", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        root.Children.Add(bandsPanel);
+
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var reset = new Button { Content = "Сбросить", Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 0) };
+        var close = new Button { Content = "Готово", Padding = new Thickness(14, 7, 14, 7), IsDefault = true };
+        footer.Children.Add(reset);
+        footer.Children.Add(close);
+        root.Children.Add(footer);
+        window.Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
+
+        var syncing = false;
+        void ApplyEqualizer()
+        {
+            preampValue.Text = $"{preamp.Value:+0.0;-0.0;0.0} dB";
+            if (enabled.IsChecked != true)
+            {
+                _player.UnsetEqualizer();
+                return;
+            }
+
+            using var equalizer = new Equalizer();
+            equalizer.SetPreamp((float)preamp.Value);
+            for (var i = 0; i < bandSliders.Count; i++)
+                equalizer.SetAmp((float)bandSliders[i].Value, (uint)i);
+            _player.SetEqualizer(equalizer);
+        }
+
+        presets.SelectionChanged += (_, _) =>
+        {
+            if (presets.SelectedItem is not ComboBoxItem item || item.Tag is not uint index) return;
+            using var selectedPreset = new Equalizer(index);
+            syncing = true;
+            preamp.Value = selectedPreset.Preamp;
+            for (var i = 0; i < bandSliders.Count; i++)
+                bandSliders[i].Value = selectedPreset.Amp((uint)i);
+            syncing = false;
+            ApplyEqualizer();
+        };
+        preamp.ValueChanged += (_, _) => { if (!syncing) ApplyEqualizer(); };
+        enabled.Checked += (_, _) => ApplyEqualizer();
+        enabled.Unchecked += (_, _) => ApplyEqualizer();
+        reset.Click += (_, _) =>
+        {
+            syncing = true;
+            preamp.Value = 0;
+            foreach (var slider in bandSliders) slider.Value = 0;
+            syncing = false;
+            presets.SelectedIndex = -1;
+            ApplyEqualizer();
+        };
+        close.Click += (_, _) => window.Close();
+        ApplyEqualizer();
+        window.Show();
+    }
+
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
         _shuffle = ShuffleButton.IsChecked == true;
@@ -681,22 +826,26 @@ public partial class MainWindow : Window
     
     private async Task<string?> GetDirectLinkCachedAsync(Track track)
     {
-        if (!_directLinkTasks.TryGetValue(track.Id, out var task))
+        var cacheKey = $"{_streamQuality}:{track.Id}";
+        if (!_directLinkTasks.TryGetValue(cacheKey, out var task))
         {
-            task = FetchDirectLinkAsync(track.Id);
-            _directLinkTasks[track.Id] = task;
+            task = FetchDirectLinkAsync(track.Id, _streamQuality);
+            _directLinkTasks[cacheKey] = task;
         }
         try { return await task; }
         catch
         {
-            _directLinkTasks.Remove(track.Id);
+            _directLinkTasks.Remove(cacheKey);
             throw;
         }
     }
 
-    private async Task<string?> FetchDirectLinkAsync(string trackId)
+    private async Task<string?> FetchDirectLinkAsync(string trackId, string quality)
     {
         if (_client is null) return null;
+        var rendition = await _client.Tracks.GetFileInfoAsync(trackId, quality: quality, transport: "raw");
+        var url = rendition?.DownloadInfo?.Url;
+        if (!string.IsNullOrWhiteSpace(url)) return url;
         return await _client.Tracks.GetDirectLinkAsync(trackId);
     }
 
@@ -706,7 +855,7 @@ public partial class MainWindow : Window
         {
             if (candidate < 0 || candidate >= _queue.Count) continue;
             try { _ = await GetDirectLinkCachedAsync(_queue[candidate]); }
-            catch { _directLinkTasks.Remove(_queue[candidate].Id); }
+            catch { _directLinkTasks.Remove($"{_streamQuality}:{_queue[candidate].Id}"); }
         }
     }
 
