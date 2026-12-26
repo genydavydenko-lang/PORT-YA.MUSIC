@@ -22,6 +22,8 @@
       <Button Content="Моя волна" Click="Wave_Click" Background="{StaticResource Accent}" Foreground="#10201D"/>
       <Button Content="Локальная музыка" Click="LocalMusic_Click"/>
       <Button Content="Загрузить треки" Click="ImportLocalTracks_Click"/>
+      <TextBlock Text="ЗАКРЕПЛЁННЫЕ" Foreground="{StaticResource Muted}" FontSize="10" Margin="8,14,0,6"/>
+      <StackPanel x:Name="PinnedPlaylistsPanel"/>
       <Button x:Name="UpdateAppButton" Content="Проверить обновления" Click="UpdateApp_Click"/>
      </StackPanel>
      <TextBlock x:Name="SidebarStatus" Text="Войдите, чтобы загрузить библиотеку." TextWrapping="Wrap" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="8"/>
