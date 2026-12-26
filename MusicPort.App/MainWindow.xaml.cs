@@ -653,11 +653,11 @@ public partial class MainWindow : Window
             PageSubtitle.Text = "Персональный эфир. MusicPort сам подбирает и включает следующие треки.";
             PlayerStatus.Text = "Подключаем Мою волну…";
             SidebarStatus.Text = "Получаем персональную музыкальную подборку.";
-            var batch = await _client.Radio.GetStationTracksAsync(WaveStation);
+            var batch = await _client.Radio.GetStationTracksAsync(_currentRadioStation);
             if (batch is null || batch.Sequence.Count == 0)
                 throw new InvalidOperationException("Яндекс не вернул треки для Моей волны.");
             AppendWaveBatch(batch);
-            await _client.Radio.SendStationFeedbackRadioStartedAsync(WaveStation, "musicport-desktop", batch.BatchId);
+            await _client.Radio.SendStationFeedbackRadioStartedAsync(_currentRadioStation, "musicport-desktop", batch.BatchId);
             SetListItemsSnapshot();
             SidebarStatus.Text = "Эфир запущен. Следующие композиции будут подгружаться автоматически.";
             await PlayTrackAtAsync(0);
@@ -752,7 +752,7 @@ public partial class MainWindow : Window
 
     private async Task SendWaveTrackStartedSafelyAsync(string trackId, string? batchId)
     {
-        try { if (_client is not null) await _client.Radio.SendStationFeedbackTrackStartedAsync(WaveStation, trackId, batchId); }
+        try { if (_client is not null) await _client.Radio.SendStationFeedbackTrackStartedAsync(_currentRadioStation, trackId, batchId); }
         catch { /* Feedback must never block player controls. */ }
     }
 
@@ -1152,6 +1152,7 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("Яндекс не вернул волну для этой композиции.");
 
         _currentRadioStation = station;
+        await _client.Radio.SendStationFeedbackRadioStartedAsync(_currentRadioStation, "musicport-desktop", batch.BatchId);
         _isWave = true;
         _isLocalPlayback = false;
         _queue.Clear();
