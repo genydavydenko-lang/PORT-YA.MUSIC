@@ -604,10 +604,17 @@ public partial class MainWindow : Window
     
     private async Task<string?> GetDirectLinkCachedAsync(Track track)
     {
-        if (_directLinkTasks.TryGetValue(track.Id, out var existing)) return await existing;
-        var task = FetchDirectLinkAsync(track.Id);
-        _directLinkTasks[track.Id] = task;
-        return await task;
+        if (!_directLinkTasks.TryGetValue(track.Id, out var task))
+        {
+            task = FetchDirectLinkAsync(track.Id);
+            _directLinkTasks[track.Id] = task;
+        }
+        try { return await task; }
+        catch
+        {
+            _directLinkTasks.Remove(track.Id);
+            throw;
+        }
     }
 
     private async Task<string?> FetchDirectLinkAsync(string trackId)
@@ -626,7 +633,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task SendWaveFinishedSafelyAsync(string trackId, int durationMs, string? batchId)
+    private async Task SendWaveFinishedSafelyAsync(string trackId, long durationMs, string? batchId)
     {
         try
         {
