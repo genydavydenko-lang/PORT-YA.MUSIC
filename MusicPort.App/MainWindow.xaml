@@ -5,6 +5,8 @@
   <DockPanel Grid.Row="0" Margin="0,0,0,14">
    <StackPanel DockPanel.Dock="Left"><TextBlock Text="MUSICPORT" FontSize="24" FontWeight="Bold" Foreground="{StaticResource Accent}"/><TextBlock Text="Independent music workspace" Foreground="{StaticResource Muted}" FontSize="11"/></StackPanel>
    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <TextBox x:Name="SearchBox" Width="220" Height="32" Margin="0,0,6,0" VerticalContentAlignment="Center" ToolTip="Поиск песен и плейлистов" KeyDown="SearchBox_KeyDown"/>
+    <Button Content="Найти" Click="Search_Click" Margin="0,0,10,0"/>
     <TextBlock x:Name="AccountLabel" Text="Не авторизован" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="8"/>
     <Button x:Name="LoginButton" Content="Войти в Яндекс Музыку" Click="Login_Click" Background="{StaticResource Accent}" Foreground="#10201D"/>
     <Button x:Name="LogoutButton" Content="Выйти" Click="Logout_Click" Visibility="Collapsed"/>
@@ -28,15 +30,26 @@
    <Border Grid.Column="1" Background="{StaticResource Panel}" CornerRadius="12" Padding="18">
     <Grid>
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-     <StackPanel Grid.Row="0" Margin="0,0,0,12">
-      <TextBlock x:Name="PageTitle" Text="Главная" FontSize="23" FontWeight="SemiBold"/>
-      <TextBlock x:Name="PageSubtitle" Text="Ваша музыка, без чужого веб-интерфейса." Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
-     </StackPanel>
+     <Grid Grid.Row="0" Margin="0,0,0,12">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <Border x:Name="PlaylistCoverBorder" Width="88" Height="88" CornerRadius="9" Background="#263438" ClipToBounds="True" Margin="0,0,14,0" Visibility="Collapsed">
+       <Image x:Name="PlaylistCover" Stretch="UniformToFill"/>
+      </Border>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+       <DockPanel LastChildFill="True">
+        <Button x:Name="PlaylistPlayButton" DockPanel.Dock="Right" Content="Слушать" Click="PlayPlaylist_Click" Visibility="Collapsed" Margin="8,0,0,0"/>
+        <TextBlock x:Name="PageTitle" Text="Главная" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"/>
+       </DockPanel>
+       <TextBlock x:Name="PageSubtitle" Text="Ваша музыка, без чужого веб-интерфейса." Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+       <TextBox x:Name="ListFilterBox" Height="28" Width="250" HorizontalAlignment="Left" Margin="0,8,0,0" VerticalContentAlignment="Center" ToolTip="Фильтр текущего списка" TextChanged="ListFilterBox_TextChanged"/>
+      </StackPanel>
+     </Grid>
      <ListBox x:Name="ItemsList" Grid.Row="1" SelectionChanged="ItemsList_SelectionChanged">
       <ListBox.ItemTemplate><DataTemplate><Border Padding="8" Margin="2" Background="#202D30" CornerRadius="7"><Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <Border Width="36" Height="36" CornerRadius="5" Background="#263438" ClipToBounds="True" VerticalAlignment="Center"><Image Source="{Binding CoverUrl}" Stretch="UniformToFill"/></Border>
        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="10,0,8,0"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Subtitle}" Foreground="{StaticResource Muted}" FontSize="11" TextTrimming="CharacterEllipsis"/></StackPanel>
+       <Button Grid.Column="2" Content="⋯" Tag="{Binding}" Click="ItemMenu_Click" Padding="9,3" MinWidth="34" VerticalAlignment="Center"/>
       </Grid></Border></DataTemplate></ListBox.ItemTemplate>
      </ListBox>
     </Grid>
@@ -56,6 +69,7 @@
      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
       <Button Content="Пред." Click="Previous_Click"/><Button x:Name="PlayPauseButton" Content="▶" Click="PlayPause_Click"/><Button Content="След." Click="Next_Click"/>
       <ToggleButton x:Name="ShuffleButton" Content="По порядку" Click="ShuffleButton_Click" Margin="6,0,0,0" Padding="10,6"/>
+      <Button Content="Текст" Click="Lyrics_Click" Margin="6,0,0,0" Padding="10,6"/>
       <ComboBox x:Name="QualityComboBox" Width="132" Margin="8,0,0,0" VerticalContentAlignment="Center" SelectionChanged="QualityComboBox_SelectionChanged" SelectedIndex="1">
        <ComboBoxItem Content="Превосходное" Tag="lossless"/><ComboBoxItem Content="Оптимальное" Tag="hq"/><ComboBoxItem Content="Экономичное" Tag="nq"/>
       </ComboBox>
