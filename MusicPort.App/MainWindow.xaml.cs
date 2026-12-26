@@ -468,17 +468,18 @@ public partial class MainWindow : Window
 
     private async void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_ignoreSelection || _client is null || ItemsList.SelectedItem is not DisplayItem item) return;
-        if (item.Payload is Track selectedTrack)
-        {
-            var trackIndex = _queue.FindIndex(t => t.Id == selectedTrack.Id);
-            if (trackIndex >= 0) await PlayTrackAtAsync(trackIndex);
-            return;
-        }
+        if (_ignoreSelection || ItemsList.SelectedItem is not DisplayItem item) return;
         if (item.Payload is LocalAudioTrack localTrack)
         {
             var localIndex = _localQueue.FindIndex(t => t.Path == localTrack.Path);
             if (localIndex >= 0) PlayLocalTrackAt(localIndex);
+            return;
+        }
+        if (_client is null) return;
+        if (item.Payload is Track selectedTrack)
+        {
+            var trackIndex = _queue.FindIndex(t => t.Id == selectedTrack.Id);
+            if (trackIndex >= 0) await PlayTrackAtAsync(trackIndex);
             return;
         }
         if (item.Payload is not Playlist playlist) return;
