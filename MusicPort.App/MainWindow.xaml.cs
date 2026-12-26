@@ -1298,7 +1298,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = "Выбрать локальную обложку плейлиста",
-            Filter = "Изображения|*.png;*.jpg;*.jpeg;*.webp;*.bmp",
+            Filter = "Изображения|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff",
             CheckFileExists = true
         };
         if (dialog.ShowDialog(this) != true) return;
@@ -1547,7 +1547,7 @@ public partial class MainWindow : Window
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
             timer.Tick += (_, _) =>
             {
-                if (_queueIndex < 0 || _queue[_queueIndex].Id != track.Id)
+                if (_isLocalPlayback || _queueIndex < 0 || _queueIndex >= _queue.Count || _queue[_queueIndex].Id != track.Id)
                 {
                     timer.Stop();
                     window.Close();
@@ -1647,9 +1647,13 @@ public partial class MainWindow : Window
         if (!_isSeeking) return;
         _pendingSeekValue = ProgressSlider.Value;
         _isSeeking = false;
-        ApplySeek(_pendingSeekValue);
-        _ignoreProgressUntilUtc = DateTime.UtcNow.AddMilliseconds(700);
-        _progressTimer.Start();
+        try { ApplySeek(_pendingSeekValue); }
+        catch (Exception ex) { ShowError(ex); }
+        finally
+        {
+            _ignoreProgressUntilUtc = DateTime.UtcNow.AddMilliseconds(700);
+            _progressTimer.Start();
+        }
     }
 
     private static string FormatTime(long seconds) => $"{seconds / 60}:{seconds % 60:00}";
@@ -1768,7 +1772,7 @@ public partial class MainWindow : Window
         if (duration <= 0) return;
 
         var target = (long)Math.Clamp(value, 0, duration);
-        var wasPlaying = _player.IsPlaying;
+        var wasPlaying = _player.IsPlaying || PlayPauseButton.Content?.ToString() == "Ⅱ";
         try
         {
             // Some VLC network inputs ignore a time change while decoding. Briefly
