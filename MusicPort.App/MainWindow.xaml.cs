@@ -30,7 +30,6 @@ public partial class MainWindow : Window
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
-    private readonly DispatcherTimer _seekTimer;
     private readonly List<Track> _queue = [];
     private readonly Dictionary<string, string> _waveBatchIds = [];
     private readonly SemaphoreSlim _playlistLoadGate = new(1, 1);
@@ -43,6 +42,7 @@ public partial class MainWindow : Window
     private bool _isAdvancing;
     private bool _isSeeking;
     private double _pendingSeekValue;
+    private DateTime _ignoreProgressUntilUtc = DateTime.MinValue;
     private bool _ignoreSelection;
     private bool _shuffle;
     private string? _currentPlaylistCoverUrl;
@@ -54,8 +54,6 @@ public partial class MainWindow : Window
         _player = new LibVLCSharp.Shared.MediaPlayer(_libVlc) { Volume = 85 };
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _progressTimer.Tick += (_, _) => UpdateProgress();
-        _seekTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
-        _seekTimer.Tick += (_, _) => { _seekTimer.Stop(); ApplySeek(_pendingSeekValue); };
         InitializeComponent();
         ItemsList.ItemsSource = _items;
         VolumeSlider.Value = 85;
@@ -99,7 +97,6 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _progressTimer.Stop();
-            _seekTimer.Stop();
             _player.Stop();
             _currentMedia?.Dispose();
             _player.Dispose();
@@ -187,15 +184,17 @@ public partial class MainWindow : Window
     private async void UpdateApp_Click(object sender, RoutedEventArgs e)
     {
         UpdateAppButton.IsEnabled = false;
+        UpdateAppButton.Content = "Проверяем…";
+        string? zipPath = null;
         try
         {
-            PlayerStatus.Text = "Проверяем обновления…";
-            using var response = await Http.GetAsync(ReleasesApi);
+            using var response = await Http.GetAsync(ReleasesApi, HttpCompletionOption.ResponseHeadersRead);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                MessageBox.Show("Пока нет опубликованных релизов MusicPort. Новые сборки появятся здесь после публикации версии.", "Обновление MusicPort", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("Пока нет опубликованных релизов MusicPort.", "Обновление MusicPort", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
+
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var root = json.RootElement;
@@ -203,28 +202,74 @@ public partial class MainWindow : Window
             var latestText = tag.TrimStart('v', 'V');
             if (!Version.TryParse(latestText, out var latest) || !Version.TryParse(CurrentVersion, out var current))
                 throw new InvalidOperationException($"Не удалось определить версию релиза: {tag}");
+
             if (latest <= current)
             {
                 MessageBox.Show($"Установлена последняя версия MusicPort ({CurrentVersion}).", "Обновление MusicPort", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
-            var assets = root.GetProperty("assets").EnumerateArray();
-            var asset = assets.FirstOrDefault(a => string.Equals(a.GetProperty("name").GetString(), "MusicPort-win-x64.zip", StringComparison.OrdinalIgnoreCase));
+            var asset = root.GetProperty("assets").EnumerateArray()
+                .FirstOrDefault(a => string.Equals(a.GetProperty("name").GetString(), "MusicPort-win-x64.zip", StringComparison.OrdinalIgnoreCase));
             if (asset.ValueKind == JsonValueKind.Undefined)
                 throw new InvalidOperationException($"Найдена версия {tag}, но в релизе нет архива MusicPort-win-x64.zip.");
-            var downloadUrl = asset.GetProperty("browser_download_url").GetString();
-            if (string.IsNullOrWhiteSpace(downloadUrl)) throw new InvalidOperationException("GitHub не вернул ссылку на архив обновления.");
 
-            var answer = MessageBox.Show($"Доступна версия {tag}. Скачать и установить её сейчас? Приложение перезапустится.", "Обновление MusicPort", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            var downloadUrl = asset.GetProperty("browser_download_url").GetString();
+            if (string.IsNullOrWhiteSpace(downloadUrl) ||
+                !Uri.TryCreate(downloadUrl, UriKind.Absolute, out var parsedUrl) ||
+                parsedUrl.Scheme != Uri.UriSchemeHttps ||
+                parsedUrl.Host is not ("github.com" or "objects.githubusercontent.com" or "release-assets.githubusercontent.com"))
+                throw new InvalidOperationException("GitHub вернул некорректную ссылку на архив обновления.");
+
+            var expectedSize = asset.TryGetProperty("size", out var sizeElement) ? sizeElement.GetInt64() : 0L;
+            var expectedDigest = asset.TryGetProperty("digest", out var digestElement) ? digestElement.GetString() : null;
+
+            var answer = MessageBox.Show(
+                $"Доступна версия {tag} (сейчас {CurrentVersion}). Скачать и установить её? Приложение перезапустится.",
+                "Обновление MusicPort", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (answer != MessageBoxResult.Yes) return;
 
-            PlayerStatus.Text = "Скачиваем обновление…";
-            var zipPath = Path.Combine(Path.GetTempPath(), $"MusicPort-update-{Guid.NewGuid():N}.zip");
-            await using (var stream = await Http.GetStreamAsync(downloadUrl))
-            await using (var file = File.Create(zipPath))
-                await stream.CopyToAsync(file);
+            zipPath = Path.Combine(Path.GetTempPath(), $"MusicPort-update-{Guid.NewGuid():N}.zip");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            using var downloadResponse = await Http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            downloadResponse.EnsureSuccessStatusCode();
 
+            var total = downloadResponse.Content.Headers.ContentLength ?? expectedSize;
+            await using (var input = await downloadResponse.Content.ReadAsStreamAsync(timeout.Token))
+            await using (var output = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 131072, useAsync: true))
+            {
+                var buffer = new byte[131072];
+                long received = 0;
+                int read;
+                while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), timeout.Token)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read), timeout.Token);
+                    received += read;
+                    if (total > 0)
+                    {
+                        var percent = Math.Clamp((int)(received * 100 / total), 0, 100);
+                        UpdateAppButton.Content = $"Скачивание {percent}%";
+                    }
+                    else
+                    {
+                        UpdateAppButton.Content = $"Скачано {received / 1024 / 1024} МБ";
+                    }
+                }
+                await output.FlushAsync(timeout.Token);
+                if (expectedSize > 0 && received != expectedSize)
+                    throw new InvalidDataException($"Архив скачан не полностью: {received} из {expectedSize} байт.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(expectedDigest) && expectedDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var verifyStream = File.OpenRead(zipPath);
+                var actualHash = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(verifyStream, timeout.Token));
+                var expectedHash = expectedDigest["sha256:".Length..];
+                if (!actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Контрольная сумма архива не совпала. Обновление отменено.");
+            }
+
+            UpdateAppButton.Content = "Подготовка установки…";
             var appPath = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
             var exePath = Environment.ProcessPath ?? Path.Combine(appPath, "MusicPort.exe");
             var processId = Environment.ProcessId;
@@ -235,34 +280,63 @@ public partial class MainWindow : Window
                 $zip = '__ZIP_PATH__'
                 $destination = '__APP_PATH__'
                 $exe = '__EXE_PATH__'
-                while (Get-Process -Id $processId -ErrorAction SilentlyContinue) { Start-Sleep -Seconds 1 }
+                $stage = Join-Path $env:TEMP ('MusicPort-stage-' + [guid]::NewGuid().ToString('N'))
+                $log = Join-Path $env:TEMP 'MusicPort-update-error.log'
                 try {
-                    Expand-Archive -LiteralPath $zip -DestinationPath $destination -Force
+                    New-Item -ItemType Directory -Path $stage -Force | Out-Null
+                    Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force
+                    $payload = Get-ChildItem -LiteralPath $stage -Filter 'MusicPort.exe' -File -Recurse | Select-Object -First 1
+                    if (-not $payload) { throw 'В архиве не найден MusicPort.exe.' }
+                    $source = $payload.Directory.FullName
+                    while (Get-Process -Id $processId -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+                    Get-ChildItem -LiteralPath $source -Force | ForEach-Object {
+                        Copy-Item -LiteralPath $_.FullName -Destination $destination -Recurse -Force
+                    }
+                    if (-not (Test-Path -LiteralPath $exe)) { throw 'После обновления MusicPort.exe не найден.' }
                     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
                     Start-Process -FilePath $exe
+                    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
                 } catch {
-                    Add-Content -LiteralPath (Join-Path $env:TEMP 'MusicPort-update-error.log') -Value $_.ToString()
+                    $_ | Out-String | Add-Content -LiteralPath $log
+                    Start-Process -FilePath 'notepad.exe' -ArgumentList $log
                 }
                 """
                 .Replace("__PROCESS_ID__", processId.ToString())
                 .Replace("__ZIP_PATH__", zipPath.Replace("'", "''"))
                 .Replace("__APP_PATH__", appPath.Replace("'", "''"))
                 .Replace("__EXE_PATH__", exePath.Replace("'", "''"));
+
             await File.WriteAllTextAsync(scriptPath, script);
-            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\"")
+            var updater = new ProcessStartInfo("powershell.exe")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true
-            });
-            PlayerStatus.Text = "Устанавливаем обновление…";
+            };
+            updater.ArgumentList.Add("-NoProfile");
+            updater.ArgumentList.Add("-ExecutionPolicy");
+            updater.ArgumentList.Add("Bypass");
+            updater.ArgumentList.Add("-File");
+            updater.ArgumentList.Add(scriptPath);
+            if (Process.Start(updater) is null)
+                throw new InvalidOperationException("Не удалось запустить установщик обновления.");
+
             Application.Current.Shutdown();
         }
         catch (Exception ex)
         {
-            PlayerStatus.Text = "Не удалось проверить обновления";
+            if (zipPath is not null)
+            {
+                try { File.Delete(zipPath); } catch { }
+            }
+            UpdateAppButton.Content = "Ошибка обновления";
             ShowError(ex);
         }
-        finally { UpdateAppButton.IsEnabled = true; }
+        finally
+        {
+            UpdateAppButton.IsEnabled = true;
+            if (UpdateAppButton.Content is "Проверяем…" or "Подготовка установки…")
+                UpdateAppButton.Content = "Проверить обновления";
+        }
     }
 
     private async void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -538,7 +612,7 @@ public partial class MainWindow : Window
 
     private void UpdateProgress()
     {
-        if (_queueIndex < 0 || _isSeeking) return;
+        if (_queueIndex < 0 || _isSeeking || DateTime.UtcNow < _ignoreProgressUntilUtc) return;
         var position = Math.Max(0, _player.Time);
         var track = _queue[_queueIndex];
         var duration = track.DurationMs > 0 ? track.DurationMs : _player.Length;
@@ -553,19 +627,22 @@ public partial class MainWindow : Window
 
     private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0))
-        {
-            _isSeeking = true;
-            _pendingSeekValue = ProgressSlider.Value;
-        }
+        if (_queueIndex < 0) return;
+        var duration = _queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length;
+        if (duration <= 0) return;
+        _isSeeking = true;
+        _pendingSeekValue = ProgressSlider.Value;
+        _progressTimer.Stop();
     }
 
     private void ProgressSlider_MouseUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isSeeking) return;
-        _seekTimer.Stop();
+        _pendingSeekValue = ProgressSlider.Value;
         _isSeeking = false;
-        ApplySeek(ProgressSlider.Value);
+        ApplySeek(_pendingSeekValue);
+        _ignoreProgressUntilUtc = DateTime.UtcNow.AddMilliseconds(700);
+        _progressTimer.Start();
     }
 
     private static string FormatTime(long seconds) => $"{seconds / 60}:{seconds % 60:00}";
@@ -664,21 +741,36 @@ public partial class MainWindow : Window
 
     private void ProgressSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (!_isSeeking || _queueIndex < 0) return;
-        _pendingSeekValue = e.NewValue;
-        _seekTimer.Stop();
-        _seekTimer.Start();
+        if (_isSeeking && _queueIndex >= 0)
+            _pendingSeekValue = e.NewValue;
     }
 
     private void ApplySeek(double value)
     {
-        if (_queueIndex < 0) return;
+        if (_queueIndex < 0 || _currentMedia is null) return;
         var track = _queue[_queueIndex];
         var duration = track.DurationMs > 0 ? track.DurationMs : _player.Length;
         if (duration <= 0) return;
+
         var target = (long)Math.Clamp(value, 0, duration);
-        _player.Time = target;
-        ElapsedLabel.Text = FormatTime(target / 1000);
+        var wasPlaying = _player.IsPlaying;
+        try
+        {
+            // Some VLC network inputs ignore a time change while decoding. Briefly
+            // pause the decoder, apply the seek, then restore the previous play state.
+            if (wasPlaying) _player.SetPause(true);
+            _player.Time = target;
+            if (wasPlaying) _player.SetPause(false);
+            ElapsedLabel.Text = FormatTime(target / 1000);
+        }
+        catch
+        {
+            if (wasPlaying)
+            {
+                try { _player.SetPause(false); } catch { }
+            }
+            throw;
+        }
     }
 
     private sealed record DisplayItem(string Title, string Subtitle, object Payload, string? CoverUrl = null);
