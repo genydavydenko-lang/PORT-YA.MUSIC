@@ -164,7 +164,6 @@ public partial class MainWindow : Window
         try
         {
             _isWave = false;
-            _isLocalPlayback = false;
             _items.Clear();
             ItemsList.SelectedIndex = -1;
             PageTitle.Text = "Мои плейлисты";
