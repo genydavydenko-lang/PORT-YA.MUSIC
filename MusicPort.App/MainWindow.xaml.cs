@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
+using Microsoft.Win32;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -32,14 +33,17 @@ public partial class MainWindow : Window
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
     private readonly List<Track> _queue = [];
+    private readonly List<LocalAudioTrack> _localQueue = [];
     private readonly Dictionary<string, string> _waveBatchIds = [];
     private readonly SemaphoreSlim _playlistLoadGate = new(1, 1);
     private YandexMusicClient? _client;
     private Media? _currentMedia;
     private long _uid;
     private int _queueIndex = -1;
+    private int _localQueueIndex = -1;
     private int _playRequest;
     private bool _isWave;
+    private bool _isLocalPlayback;
     private bool _isAdvancing;
     private bool _isSeeking;
     private double _pendingSeekValue;
@@ -160,6 +164,7 @@ public partial class MainWindow : Window
         try
         {
             _isWave = false;
+            _isLocalPlayback = false;
             _items.Clear();
             ItemsList.SelectedIndex = -1;
             PageTitle.Text = "Мои плейлисты";
@@ -341,6 +346,129 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string GetLocalMusicFolder()
+    {
+        var folder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MusicPort", "Files", "LocalMusic");
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
+    private void LocalMusic_Click(object sender, RoutedEventArgs e) => LoadLocalMusic();
+
+    private void LoadLocalMusic()
+    {
+        try
+        {
+            var folder = GetLocalMusicFolder();
+            var extensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                { ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff" };
+            _localQueue.Clear();
+            _localQueue.AddRange(Directory.EnumerateFiles(folder)
+                .Where(path => extensions.Contains(Path.GetExtension(path)))
+                .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase)
+                .Select(path => new LocalAudioTrack(Path.GetFileNameWithoutExtension(path), path)));
+
+            _isLocalPlayback = false;
+            _queueIndex = -1;
+            _localQueueIndex = -1;
+            _items.Clear();
+            ItemsList.SelectedIndex = -1;
+            PageTitle.Text = "Локальная музыка";
+            PageSubtitle.Text = $"Файлы из {folder}";
+            foreach (var track in _localQueue)
+                _items.Add(new DisplayItem(track.Title, Path.GetFileName(track.Path), track));
+            SidebarStatus.Text = $"Локальных композиций: {_localQueue.Count}";
+        }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
+    private void ImportLocalTracks_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Добавить музыку в MusicPort",
+            Filter = "Аудиофайлы|*.mp3;*.flac;*.wav;*.m4a;*.aac;*.ogg;*.opus;*.wma;*.aiff|Все файлы|*.*",
+            Multiselect = true,
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            var folder = GetLocalMusicFolder();
+            var imported = 0;
+            foreach (var source in dialog.FileNames)
+            {
+                var name = Path.GetFileNameWithoutExtension(source);
+                var extension = Path.GetExtension(source);
+                var destination = Path.Combine(folder, Path.GetFileName(source));
+                if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var suffix = 2;
+                while (File.Exists(destination))
+                    destination = Path.Combine(folder, $"{name} ({suffix++}){extension}");
+
+                File.Copy(source, destination, overwrite: false);
+                imported++;
+            }
+
+            LoadLocalMusic();
+            SidebarStatus.Text = $"Добавлено файлов: {imported}. Хранилище: {folder}";
+        }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
+    private void PlayLocalTrackAt(int index)
+    {
+        if (index < 0 || index >= _localQueue.Count) return;
+        try
+        {
+            ++_playRequest;
+            _isLocalPlayback = true;
+            _isWave = false;
+            _queueIndex = -1;
+            _localQueueIndex = index;
+            var track = _localQueue[index];
+            var media = new Media(_libVlc, track.Path, FromType.FromPath);
+            media.AddOption(":no-video");
+            _player.Stop();
+            var previousMedia = _currentMedia;
+            _currentMedia = media;
+            if (!_player.Play(media))
+            {
+                _currentMedia = previousMedia;
+                media.Dispose();
+                throw new InvalidOperationException("VLC не смог открыть локальный аудиофайл.");
+            }
+            previousMedia?.Dispose();
+
+            NowTitle.Text = track.Title;
+            NowArtist.Text = "Локальный файл";
+            SetNowCover(null);
+            PlayPauseButton.Content = "Ⅱ";
+            ElapsedLabel.Text = "0:00";
+            DurationLabel.Text = _player.Length > 0 ? FormatTime(_player.Length / 1000) : "0:00";
+            ProgressSlider.Value = 0;
+            ProgressSlider.Maximum = Math.Max(1, _player.Length);
+            _progressTimer.Start();
+
+            _ignoreSelection = true;
+            var visibleIndex = _items.ToList().FindIndex(item => item.Payload is LocalAudioTrack local && local.Path == track.Path);
+            if (visibleIndex >= 0) ItemsList.SelectedIndex = visibleIndex;
+            _ignoreSelection = false;
+        }
+        catch (Exception ex)
+        {
+            _ignoreSelection = false;
+            ShowError(ex);
+        }
+    }
+
+    private sealed record LocalAudioTrack(string Title, string Path);
+
     private async void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_ignoreSelection || _client is null || ItemsList.SelectedItem is not DisplayItem item) return;
@@ -348,6 +476,12 @@ public partial class MainWindow : Window
         {
             var trackIndex = _queue.FindIndex(t => t.Id == selectedTrack.Id);
             if (trackIndex >= 0) await PlayTrackAtAsync(trackIndex);
+            return;
+        }
+        if (item.Payload is LocalAudioTrack localTrack)
+        {
+            var localIndex = _localQueue.FindIndex(t => t.Path == localTrack.Path);
+            if (localIndex >= 0) PlayLocalTrackAt(localIndex);
             return;
         }
         if (item.Payload is not Playlist playlist) return;
@@ -381,6 +515,7 @@ public partial class MainWindow : Window
         try
         {
             _isWave = true;
+            _isLocalPlayback = false;
             _currentPlaylistCoverUrl = null;
             _queue.Clear();
             _directLinkTasks.Clear();
@@ -426,6 +561,7 @@ public partial class MainWindow : Window
     {
         if (_client is null || index < 0 || index >= _queue.Count) return;
         var requestId = ++_playRequest;
+        _isLocalPlayback = false;
         var track = _queue[index];
         PlayerStatus.Text = "Загружаем аудио…";
         try
@@ -522,6 +658,12 @@ public partial class MainWindow : Window
 
     private async Task NextTrackAsync(bool reportSkip = true)
     {
+        if (_isLocalPlayback)
+        {
+            if (_localQueueIndex + 1 < _localQueue.Count) PlayLocalTrackAt(_localQueueIndex + 1);
+            else PlayerStatus.Text = "Локальная очередь завершена";
+            return;
+        }
         if (_queueIndex < 0 || _queue.Count == 0) return;
         if (reportSkip && _isWave && _client is not null)
         {
@@ -559,13 +701,18 @@ public partial class MainWindow : Window
 
     private async void Previous_Click(object sender, RoutedEventArgs e)
     {
+        if (_isLocalPlayback)
+        {
+            if (_localQueueIndex > 0) PlayLocalTrackAt(_localQueueIndex - 1);
+            return;
+        }
         if (_queueIndex <= 0) return;
         await PlayTrackAtAsync(_queueIndex - 1);
     }
 
     private void PlayPause_Click(object sender, RoutedEventArgs e)
     {
-        if (_queueIndex < 0 || _currentMedia is null) return;
+        if (_currentMedia is null) return;
         var shouldPause = _player.IsPlaying;
         _player.SetPause(shouldPause);
         UpdatePauseState(shouldPause);
@@ -757,7 +904,21 @@ public partial class MainWindow : Window
 
     private void UpdateProgress()
     {
-        if (_queueIndex < 0 || _isSeeking || DateTime.UtcNow < _ignoreProgressUntilUtc) return;
+        if (_isSeeking || DateTime.UtcNow < _ignoreProgressUntilUtc) return;
+        if (_isLocalPlayback)
+        {
+            var localPosition = Math.Max(0, _player.Time);
+            var localDuration = _player.Length;
+            if (localDuration > 0)
+            {
+                ProgressSlider.Maximum = localDuration;
+                ProgressSlider.Value = Math.Clamp(localPosition, 0, localDuration);
+                DurationLabel.Text = FormatTime(localDuration / 1000);
+            }
+            ElapsedLabel.Text = FormatTime(localPosition / 1000);
+            return;
+        }
+        if (_queueIndex < 0) return;
         var position = Math.Max(0, _player.Time);
         var track = _queue[_queueIndex];
         var duration = track.DurationMs > 0 ? track.DurationMs : _player.Length;
@@ -772,8 +933,10 @@ public partial class MainWindow : Window
 
     private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_queueIndex < 0) return;
-        var duration = _queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length;
+        if (_queueIndex < 0 && !_isLocalPlayback) return;
+        var duration = _isLocalPlayback
+            ? _player.Length
+            : (_queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length);
         if (duration <= 0) return;
         _isSeeking = true;
         _pendingSeekValue = ProgressSlider.Value;
@@ -896,9 +1059,10 @@ public partial class MainWindow : Window
 
     private void ApplySeek(double value)
     {
-        if (_queueIndex < 0 || _currentMedia is null) return;
-        var track = _queue[_queueIndex];
-        var duration = track.DurationMs > 0 ? track.DurationMs : _player.Length;
+        if (_currentMedia is null || (_queueIndex < 0 && !_isLocalPlayback)) return;
+        var duration = _isLocalPlayback
+            ? _player.Length
+            : (_queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length);
         if (duration <= 0) return;
 
         var target = (long)Math.Clamp(value, 0, duration);
