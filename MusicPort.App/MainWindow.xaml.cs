@@ -1152,7 +1152,7 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("Яндекс не вернул волну для этой композиции.");
 
         _currentRadioStation = station;
-        await _client.Radio.SendStationFeedbackRadioStartedAsync(_currentRadioStation, "musicport-desktop", batch.BatchId);
+        try { await _client.Radio.SendStationFeedbackRadioStartedAsync(_currentRadioStation, "musicport-desktop", batch.BatchId); } catch { }
         _isWave = true;
         _isLocalPlayback = false;
         _queue.Clear();
