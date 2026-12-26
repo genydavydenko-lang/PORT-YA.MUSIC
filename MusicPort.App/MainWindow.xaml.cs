@@ -370,9 +370,6 @@ public partial class MainWindow : Window
                 .OrderBy(path => Path.GetFileName(path), StringComparer.CurrentCultureIgnoreCase)
                 .Select(path => new LocalAudioTrack(Path.GetFileNameWithoutExtension(path), path)));
 
-            _isLocalPlayback = false;
-            _queueIndex = -1;
-            _localQueueIndex = -1;
             _items.Clear();
             ItemsList.SelectedIndex = -1;
             PageTitle.Text = "Локальная музыка";
@@ -792,6 +789,7 @@ public partial class MainWindow : Window
         preampRow.Children.Add(preampValue);
         root.Children.Add(preampRow);
 
+        var syncing = false;
         var bandSliders = new List<Slider>();
         var bandsPanel = new StackPanel();
         for (var i = 0; i < bandCount; i++)
@@ -828,7 +826,6 @@ public partial class MainWindow : Window
         root.Children.Add(footer);
         window.Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = root };
 
-        var syncing = false;
         void ApplyEqualizer()
         {
             preampValue.Text = $"{preamp.Value:+0.0;-0.0;0.0} dB";
@@ -968,6 +965,8 @@ public partial class MainWindow : Window
         _queue.Clear();
         _items.Clear();
         _queueIndex = -1;
+        _isLocalPlayback = false;
+        _localQueueIndex = -1;
         NowTitle.Text = "Ничего не играет";
         NowArtist.Text = "MusicPort player";
         NowCover.Source = null;
