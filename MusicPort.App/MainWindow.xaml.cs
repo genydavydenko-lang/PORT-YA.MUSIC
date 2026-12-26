@@ -2,6 +2,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows;
 using Microsoft.Win32;
 using System.Windows.Controls;
@@ -29,6 +30,7 @@ public partial class MainWindow : Window
 
     private readonly LocalDatabase _database = new();
     private readonly System.Collections.ObjectModel.ObservableCollection<DisplayItem> _items = [];
+    private readonly List<DisplayItem> _unfilteredItems = [];
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
@@ -52,6 +54,7 @@ public partial class MainWindow : Window
     private bool _shuffle;
     private string _streamQuality = "hq";
     private string? _currentPlaylistCoverUrl;
+    private Playlist? _currentPlaylist;
 
     public MainWindow()
     {
@@ -175,7 +178,9 @@ public partial class MainWindow : Window
                 .ToList();
             _items.Clear();
             foreach (var playlist in unique)
-                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков", playlist, BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
+                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков · ♥ {playlist.LikesCount}", playlist, BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
+            SetPlaylistHeader(null);
+            SetListItemsSnapshot();
             SidebarStatus.Text = $"Загружено плейлистов: {unique.Count}";
         }
         finally { _playlistLoadGate.Release(); }
@@ -370,11 +375,13 @@ public partial class MainWindow : Window
                 .Select(path => new LocalAudioTrack(Path.GetFileNameWithoutExtension(path), path)));
 
             _items.Clear();
+            SetPlaylistHeader(null);
             ItemsList.SelectedIndex = -1;
             PageTitle.Text = "Локальная музыка";
             PageSubtitle.Text = $"Файлы из {folder}";
             foreach (var track in _localQueue)
                 _items.Add(new DisplayItem(track.Title, Path.GetFileName(track.Path), track));
+            SetListItemsSnapshot();
             SidebarStatus.Text = $"Локальных композиций: {_localQueue.Count}";
         }
         catch (Exception ex) { ShowError(ex); }
@@ -482,24 +489,139 @@ public partial class MainWindow : Window
             return;
         }
         if (item.Payload is not Playlist playlist) return;
+        try { await ShowPlaylistAsync(playlist); }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
+    private async Task ShowPlaylistAsync(Playlist playlist)
+    {
+        if (_client is null) return;
+        _isWave = false;
+        var full = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
+        if (full is null) return;
+        _currentPlaylist = full;
+        _currentPlaylistCoverUrl = full.Cover?.Uri ?? full.OgImage;
+        _items.Clear();
+        _queue.Clear();
+        _directLinkTasks.Clear();
+        _queue.AddRange(full.Tracks.Where(t => t.Track is not null).Select(t => t.Track!));
+        _queueIndex = -1;
+        PageTitle.Text = full.Title;
+        PageSubtitle.Text = $"{full.TrackCount} треков · ♥ {full.LikesCount} · ревизия {full.Revision}";
+        SetPlaylistHeader(full);
+        foreach (var track in _queue)
+            _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
+        SetListItemsSnapshot();
+    }
+
+    private void SetPlaylistHeader(Playlist? playlist)
+    {
+        _currentPlaylist = playlist;
+        if (playlist is null)
+        {
+            PlaylistCoverBorder.Visibility = Visibility.Collapsed;
+            PlaylistPlayButton.Visibility = Visibility.Collapsed;
+            PlaylistCover.Source = null;
+            return;
+        }
+
+        PlaylistCoverBorder.Visibility = Visibility.Visible;
+        PlaylistPlayButton.Visibility = Visibility.Visible;
         try
         {
-            _isWave = false;
-            _currentPlaylistCoverUrl = playlist.Cover?.Uri ?? playlist.OgImage;
-            var full = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
-            if (full is null) return;
+            var url = BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage);
+            if (url is null) { PlaylistCover.Source = null; return; }
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.UriSource = new Uri(url);
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.DecodePixelWidth = 176;
+            bitmap.EndInit();
+            PlaylistCover.Source = bitmap;
+        }
+        catch { PlaylistCover.Source = null; }
+    }
+
+    private void SetListItemsSnapshot()
+    {
+        _unfilteredItems.Clear();
+        _unfilteredItems.AddRange(_items);
+        if (ListFilterBox is not null && !string.IsNullOrEmpty(ListFilterBox.Text))
+            ListFilterBox.Clear();
+    }
+
+    private void ListFilterBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_unfilteredItems.Count == 0) return;
+        var query = ListFilterBox.Text.Trim();
+        var matches = string.IsNullOrWhiteSpace(query)
+            ? _unfilteredItems
+            : _unfilteredItems.Where(item =>
+                item.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                item.Subtitle.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+        _items.Clear();
+        foreach (var item in matches) _items.Add(item);
+    }
+
+    private async void Search_Click(object sender, RoutedEventArgs e)
+    {
+        var query = SearchBox.Text.Trim();
+        if (query.Length == 0) return;
+        if (_client is null || !_client.Authentication.IsAuthenticated)
+        {
+            if (_localQueue.Count == 0) LoadLocalMusic();
+            var localMatches = _localQueue.Where(track =>
+                track.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+                track.Path.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToList();
             _items.Clear();
-            PageTitle.Text = full.Title;
-            PageSubtitle.Text = $"{full.TrackCount} треков · ревизия {full.Revision}";
-            _currentPlaylistCoverUrl = full.Cover?.Uri ?? full.OgImage ?? _currentPlaylistCoverUrl;
+            foreach (var track in localMatches)
+                _items.Add(new DisplayItem(track.Title, Path.GetFileName(track.Path), track));
+            _unfilteredItems.Clear();
+            _unfilteredItems.AddRange(_items);
+            PageTitle.Text = "Поиск по локальной музыке";
+            PageSubtitle.Text = $"Найдено: {localMatches.Count}";
+            SetPlaylistHeader(null);
+            return;
+        }
+
+        try
+        {
+            SidebarStatus.Text = "Ищем песни и плейлисты…";
+            var result = await _client.Search.SearchAsync(query);
+            _items.Clear();
             _queue.Clear();
-            _directLinkTasks.Clear();
-            _queue.AddRange(full.Tracks.Where(t => t.Track is not null).Select(t => t.Track!));
-            _queueIndex = -1;
-            foreach (var track in _queue)
+            var tracks = result?.Tracks?.Results ?? [];
+            _queue.AddRange(tracks);
+            foreach (var track in tracks)
                 _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
+
+            var playlists = result?.Playlists?.Results ?? [];
+            foreach (var playlist in playlists)
+                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков · ♥ {playlist.LikesCount}", playlist, BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
+
+            PageTitle.Text = $"Результаты: {query}";
+            PageSubtitle.Text = $"Песен: {tracks.Count} · плейлистов: {playlists.Count}";
+            SidebarStatus.Text = "Поиск завершён.";
+            SetPlaylistHeader(null);
+            SetListItemsSnapshot();
         }
         catch (Exception ex) { ShowError(ex); }
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        Search_Click(sender, e);
+    }
+
+    private async void PlayPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPlaylist is null || _queue.Count == 0) return;
+        _isLocalPlayback = false;
+        _isWave = false;
+        await PlayTrackAtAsync(Random.Next(_queue.Count));
     }
 
     private async void Wave_Click(object sender, RoutedEventArgs e)
@@ -519,6 +641,7 @@ public partial class MainWindow : Window
             _waveBatchIds.Clear();
             _queueIndex = -1;
             _items.Clear();
+            SetPlaylistHeader(null);
             ItemsList.SelectedIndex = -1;
             PageTitle.Text = "Моя волна";
             PageSubtitle.Text = "Персональный эфир. MusicPort сам подбирает и включает следующие треки.";
@@ -529,6 +652,7 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("Яндекс не вернул треки для Моей волны.");
             AppendWaveBatch(batch);
             await _client.Radio.SendStationFeedbackRadioStartedAsync(WaveStation, "musicport-desktop", batch.BatchId);
+            SetListItemsSnapshot();
             SidebarStatus.Text = "Эфир запущен. Следующие композиции будут подгружаться автоматически.";
             await PlayTrackAtAsync(0);
         }
@@ -870,6 +994,395 @@ public partial class MainWindow : Window
         window.Show();
     }
 
+    private async void ItemMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.Tag is not DisplayItem item) return;
+        var menu = new ContextMenu();
+
+        if (item.Payload is Track track)
+        {
+            AddMenuAction(menu, "Играть следующим", () => QueueTrackNext(track));
+            AddMenuAction(menu, "Добавить в конец очереди", () => QueueTrackEnd(track));
+            menu.Items.Add(new Separator());
+            AddMenuTask(menu, "Нравится", () => SetTrackLikeAsync(track, true));
+            AddMenuTask(menu, "Не нравится", () => SetTrackLikeAsync(track, false));
+            AddMenuTask(menu, "Трейлер", () => PlayTrailerAsync(track));
+            AddMenuTask(menu, "Показать текст песни", () => ShowLyricsAsync(track));
+            menu.Items.Add(new Separator());
+
+            var addToPlaylist = new MenuItem { Header = "Добавить в плейлист" };
+            if (_client is not null && _uid != 0)
+            {
+                var playlists = await _client.Playlists.GetByUserAsync(_uid.ToString());
+                foreach (var playlist in playlists)
+                {
+                    var target = new MenuItem { Header = playlist.Title };
+                    target.Click += async (_, _) =>
+                    {
+                        try { await AddTrackToPlaylistAsync(track, playlist); }
+                        catch (Exception ex) { ShowError(ex); }
+                    };
+                    addToPlaylist.Items.Add(target);
+                }
+                addToPlaylist.IsEnabled = playlists.Count > 0;
+            }
+            else addToPlaylist.IsEnabled = false;
+            menu.Items.Add(addToPlaylist);
+
+            AddMenuAction(menu, "Поделиться", () =>
+            {
+                Clipboard.SetText($"https://music.yandex.ru/track/{Uri.EscapeDataString(track.Id)}");
+                SidebarStatus.Text = "Ссылка на трек скопирована.";
+            });
+            if (track.Albums.FirstOrDefault() is { } album)
+                AddMenuAction(menu, "Перейти к альбому", () => OpenExternal($"https://music.yandex.ru/album/{Uri.EscapeDataString(album.Id)}"));
+            if (track.Artists.FirstOrDefault() is { } artist)
+                AddMenuAction(menu, "Перейти к исполнителю", () => OpenExternal($"https://music.yandex.ru/artist/{Uri.EscapeDataString(artist.Id)}"));
+            AddMenuAction(menu, "О треке", () => ShowTrackInfo(track));
+            AddMenuAction(menu, "Сообщить о проблеме", () => ReportTrackProblem(track));
+        }
+        else if (item.Payload is Playlist playlist)
+        {
+            AddMenuTask(menu, "Слушать случайную песню", () => PlayPlaylistRandomAsync(playlist));
+            AddMenuTask(menu, "Волна по плейлисту", () => PlayPlaylistRecommendationsAsync(playlist));
+            menu.Items.Add(new Separator());
+            AddMenuTask(menu, "Переименовать", () => RenamePlaylistAsync(playlist));
+            AddMenuTask(menu, "Изменить описание", () => EditPlaylistDescriptionAsync(playlist));
+            AddMenuTask(menu, playlist.Visibility == PlaylistVisibility.Private ? "Сделать публичным" : "Сделать приватным", () => TogglePlaylistVisibilityAsync(playlist));
+            AddMenuTask(menu, "Обновить плейлист", () => RefreshPlaylistAsync(playlist));
+            AddMenuTask(menu, "Удалить плейлист", () => DeletePlaylistAsync(playlist));
+        }
+
+        menu.PlacementTarget = button;
+        menu.IsOpen = true;
+    }
+
+    private static MenuItem AddMenuAction(ContextMenu menu, string title, Action action)
+    {
+        var item = new MenuItem { Header = title };
+        item.Click += (_, _) => action();
+        menu.Items.Add(item);
+        return item;
+    }
+
+    private MenuItem AddMenuTask(ContextMenu menu, string title, Func<Task> action)
+    {
+        var item = new MenuItem { Header = title };
+        item.Click += async (_, _) =>
+        {
+            try { await action(); }
+            catch (Exception ex) { ShowError(ex); }
+        };
+        menu.Items.Add(item);
+        return item;
+    }
+
+    private void QueueTrackNext(Track track)
+    {
+        if (_isLocalPlayback)
+        {
+            MessageBox.Show("Сначала переключитесь на каталог Яндекс Музыки, чтобы добавить трек в его очередь.");
+            return;
+        }
+        var existing = _queue.FindIndex(t => t.Id == track.Id);
+        if (existing == _queueIndex) return;
+        if (existing >= 0)
+        {
+            _queue.RemoveAt(existing);
+            if (existing < _queueIndex) _queueIndex--;
+        }
+        var insertAt = Math.Clamp(_queueIndex + 1, 0, _queue.Count);
+        _queue.Insert(insertAt, track);
+        SidebarStatus.Text = $"«{track.Title}» добавлен следующим.";
+    }
+
+    private void QueueTrackEnd(Track track)
+    {
+        if (_isLocalPlayback)
+        {
+            MessageBox.Show("Сначала переключитесь на каталог Яндекс Музыки, чтобы добавить трек в его очередь.");
+            return;
+        }
+        if (_queue.Any(t => t.Id == track.Id)) return;
+        _queue.Add(track);
+        SidebarStatus.Text = $"«{track.Title}» добавлен в конец очереди.";
+    }
+
+    private async Task SetTrackLikeAsync(Track track, bool liked)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var ok = liked
+            ? await _client.Library.AddLikedTracksAsync(_uid.ToString(), new[] { track.Id })
+            : await _client.Library.AddDislikedTracksAsync(_uid.ToString(), new[] { track.Id });
+        if (!ok) throw new InvalidOperationException("Яндекс не подтвердил изменение оценки трека.");
+        SidebarStatus.Text = liked ? "Трек добавлен в понравившиеся." : "Трек отмечен как нежелательный.";
+    }
+
+    private async Task AddTrackToPlaylistAsync(Track track, Playlist playlist)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var albumId = track.Albums.FirstOrDefault()?.Id;
+        if (string.IsNullOrWhiteSpace(albumId))
+            throw new InvalidOperationException("У этого трека нет альбома, необходимого для добавления в плейлист.");
+        var current = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
+        if (current is null) throw new InvalidOperationException("Плейлист больше не доступен.");
+        var updated = await _client.Playlists.InsertTrackAsync(
+            _uid.ToString(), current.Kind.ToString(), track.Id, albumId,
+            at: current.TrackCount, revision: current.Revision);
+        if (updated is null) throw new InvalidOperationException("Яндекс не подтвердил добавление трека.");
+        SidebarStatus.Text = $"«{track.Title}» добавлен в «{playlist.Title}».";
+    }
+
+    private async Task PlayTrailerAsync(Track track)
+    {
+        if (_client is null) throw new InvalidOperationException("Трейлеры доступны после входа в Яндекс Музыку.");
+        var trailer = await _client.Tracks.GetTrailerAsync(track.Id);
+        if (trailer?.Track is not { } trailerTrack)
+            throw new InvalidOperationException("Для этого трека трейлер не опубликован.");
+        _isLocalPlayback = false;
+        QueueTrackNext(trailerTrack);
+        var index = _queue.FindIndex(t => t.Id == trailerTrack.Id);
+        if (index >= 0) await PlayTrackAtAsync(index);
+    }
+
+    private async Task PlayPlaylistRandomAsync(Playlist playlist)
+    {
+        if (_client is null) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        await ShowPlaylistAsync(playlist);
+        if (_queue.Count == 0) throw new InvalidOperationException("В плейлисте нет доступных композиций.");
+        await PlayTrackAtAsync(Random.Next(_queue.Count));
+    }
+
+    private async Task PlayPlaylistRecommendationsAsync(Playlist playlist)
+    {
+        if (_client is null) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var recommendations = await _client.Playlists.GetRecommendationsAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
+        if (recommendations is null || recommendations.Tracks.Count == 0)
+            throw new InvalidOperationException("Яндекс не вернул рекомендации для этого плейлиста.");
+        _isWave = false;
+        _isLocalPlayback = false;
+        _currentPlaylist = null;
+        SetPlaylistHeader(null);
+        _queue.Clear();
+        _queue.AddRange(recommendations.Tracks);
+        _items.Clear();
+        foreach (var track in _queue)
+            _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
+        PageTitle.Text = "Рекомендации по плейлисту";
+        PageSubtitle.Text = $"Подборка на основе «{playlist.Title}»";
+        SetListItemsSnapshot();
+        await PlayTrackAtAsync(Random.Next(_queue.Count));
+    }
+
+    private async Task RenamePlaylistAsync(Playlist playlist)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var title = PromptForText("Переименовать плейлист", playlist.Title);
+        if (title is null || string.IsNullOrWhiteSpace(title)) return;
+        var updated = await _client.Playlists.RenameAsync(_uid.ToString(), playlist.Kind.ToString(), title.Trim());
+        if (updated is null) throw new InvalidOperationException("Не удалось изменить название плейлиста.");
+        await LoadPlaylistsAsync();
+    }
+
+    private async Task EditPlaylistDescriptionAsync(Playlist playlist)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var description = PromptForText("Описание плейлиста", playlist.Description ?? string.Empty);
+        if (description is null) return;
+        var updated = await _client.Playlists.SetDescriptionAsync(_uid.ToString(), playlist.Kind.ToString(), description.Trim());
+        if (updated is null) throw new InvalidOperationException("Не удалось изменить описание плейлиста.");
+        await LoadPlaylistsAsync();
+    }
+
+    private async Task TogglePlaylistVisibilityAsync(Playlist playlist)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var visibility = playlist.Visibility == PlaylistVisibility.Private ? PlaylistVisibility.Public : PlaylistVisibility.Private;
+        var updated = await _client.Playlists.SetVisibilityAsync(_uid.ToString(), playlist.Kind.ToString(), visibility);
+        if (updated is null) throw new InvalidOperationException("Не удалось изменить приватность плейлиста.");
+        await LoadPlaylistsAsync();
+    }
+
+    private async Task RefreshPlaylistAsync(Playlist playlist)
+    {
+        if (_client is null) return;
+        var refreshed = await _client.Playlists.GetAsync(playlist.Uid.ToString(), playlist.Kind.ToString());
+        if (refreshed is null) throw new InvalidOperationException("Плейлист не найден.");
+        await LoadPlaylistsAsync();
+        SidebarStatus.Text = $"Плейлист «{refreshed.Title}» обновлён.";
+    }
+
+    private async Task DeletePlaylistAsync(Playlist playlist)
+    {
+        if (_client is null || _uid == 0) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var answer = MessageBox.Show($"Удалить плейлист «{playlist.Title}»? Это действие нельзя отменить.",
+            "Удаление плейлиста", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.Yes) return;
+        var deleted = await _client.Playlists.DeleteAsync(_uid.ToString(), playlist.Kind.ToString());
+        if (!deleted) throw new InvalidOperationException("Яндекс не подтвердил удаление плейлиста.");
+        await LoadPlaylistsAsync();
+    }
+
+    private string? PromptForText(string title, string initialValue)
+    {
+        var dialog = new Window
+        {
+            Title = title,
+            Owner = this,
+            Width = 430,
+            Height = 170,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(25, 35, 38)),
+            Foreground = Brushes.White
+        };
+        var root = new StackPanel { Margin = new Thickness(16) };
+        var input = new TextBox { Text = initialValue, Height = 30, VerticalContentAlignment = VerticalAlignment.Center };
+        root.Children.Add(input);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+        var accepted = false;
+        var ok = new Button { Content = "Сохранить", IsDefault = true, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Padding = new Thickness(14, 6, 14, 6) };
+        ok.Click += (_, _) => { accepted = true; dialog.DialogResult = true; dialog.Close(); };
+        buttons.Children.Add(ok);
+        buttons.Children.Add(cancel);
+        root.Children.Add(buttons);
+        dialog.Content = root;
+        input.Focus();
+        input.SelectAll();
+        return dialog.ShowDialog() == true && accepted ? input.Text : null;
+    }
+
+    private void ShowTrackInfo(Track track)
+    {
+        var artists = string.Join(", ", track.Artists.Select(a => a.Name));
+        var album = track.Albums.FirstOrDefault()?.Title ?? "Не указан";
+        var details = $"{track.Title}\nИсполнитель: {artists}\nАльбом: {album}\nДлительность: {FormatTime(track.DurationMs / 1000)}\nISRC: {track.Isrc ?? "не указан"}\nID: {track.Id}";
+        MessageBox.Show(details, "О треке", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void ReportTrackProblem(Track track)
+    {
+        var title = Uri.EscapeDataString($"Проблема с треком: {track.Title}");
+        var body = Uri.EscapeDataString($"Трек: {track.Title}\nИсполнитель: {string.Join(", ", track.Artists.Select(a => a.Name))}\nID: {track.Id}\nВерсия MusicPort: {CurrentVersion}\n\nОпишите проблему:");
+        OpenExternal($"https://github.com/genydavydenko-lang/PORT-YA.MUSIC/issues/new?title={title}&body={body}");
+    }
+
+    private static void OpenExternal(string url)
+    {
+        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+    }
+
+    private async void Lyrics_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isLocalPlayback || _queueIndex < 0 || _client is null)
+        {
+            MessageBox.Show("Текст доступен для текущего трека из каталога Яндекс Музыки.");
+            return;
+        }
+        await ShowLyricsAsync(_queue[_queueIndex]);
+    }
+
+    private async Task ShowLyricsAsync(Track track)
+    {
+        if (_client is null) throw new InvalidOperationException("Войдите в Яндекс Музыку.");
+        var supplement = await _client.Tracks.GetSupplementAsync(track.Id);
+        var lyrics = supplement?.Lyrics?.FullText;
+        if (string.IsNullOrWhiteSpace(lyrics)) lyrics = supplement?.Lyrics?.Text;
+        if (string.IsNullOrWhiteSpace(lyrics))
+            throw new InvalidOperationException("Для этой композиции текст песни недоступен.");
+
+        var timePattern = new Regex(@"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]");
+        var timedLines = new List<(long TimeMs, string Text)>();
+        foreach (var rawLine in lyrics.Replace("\r", string.Empty).Split('\n'))
+        {
+            var matches = timePattern.Matches(rawLine);
+            if (matches.Count == 0) continue;
+            var lineText = timePattern.Replace(rawLine, string.Empty).Trim();
+            foreach (Match match in matches)
+            {
+                var minutes = long.Parse(match.Groups[1].Value);
+                var seconds = long.Parse(match.Groups[2].Value);
+                var fractionText = match.Groups[3].Value;
+                var fraction = fractionText.Length switch
+                {
+                    1 => int.Parse(fractionText) * 100,
+                    2 => int.Parse(fractionText) * 10,
+                    3 => int.Parse(fractionText),
+                    _ => 0
+                };
+                timedLines.Add((minutes * 60_000 + seconds * 1_000 + fraction, lineText));
+            }
+        }
+        timedLines.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+
+        var window = new Window
+        {
+            Title = $"Текст песни · {track.Title}",
+            Owner = this,
+            Width = 720,
+            Height = 700,
+            MinWidth = 540,
+            MinHeight = 420,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.FromRgb(19, 28, 31)),
+            Foreground = Brushes.White
+        };
+        var panel = new StackPanel { Margin = new Thickness(28) };
+        panel.Children.Add(new TextBlock { Text = track.Title, FontSize = 23, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6) });
+        panel.Children.Add(new TextBlock { Text = string.Join(", ", track.Artists.Select(a => a.Name)), Foreground = new SolidColorBrush(Color.FromRgb(160, 180, 180)), Margin = new Thickness(0, 0, 0, 20) });
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = panel };
+        window.Content = scroll;
+
+        if (timedLines.Count == 0)
+        {
+            panel.Children.Add(new TextBlock { Text = lyrics, FontSize = 17, TextWrapping = TextWrapping.Wrap, LineHeight = 30 });
+        }
+        else
+        {
+            var lyricBlocks = new List<TextBlock>();
+            foreach (var line in timedLines)
+            {
+                var block = new TextBlock
+                {
+                    Text = line.Text,
+                    FontSize = 18,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 8, 0, 8),
+                    Foreground = new SolidColorBrush(Color.FromRgb(145, 160, 162))
+                };
+                lyricBlocks.Add(block);
+                panel.Children.Add(block);
+            }
+
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+            timer.Tick += (_, _) =>
+            {
+                if (_queueIndex < 0 || _queue[_queueIndex].Id != track.Id)
+                {
+                    timer.Stop();
+                    window.Close();
+                    return;
+                }
+                var current = timedLines.FindLastIndex(line => line.TimeMs <= Math.Max(0, _player.Time));
+                if (current < 0) current = 0;
+                for (var i = 0; i < lyricBlocks.Count; i++)
+                {
+                    var active = i == current;
+                    lyricBlocks[i].Foreground = active
+                        ? new SolidColorBrush(Color.FromRgb(90, 230, 190))
+                        : new SolidColorBrush(Color.FromRgb(145, 160, 162));
+                    lyricBlocks[i].FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
+                    lyricBlocks[i].FontSize = active ? 21 : 18;
+                }
+                scroll.ScrollToVerticalOffset(Math.Max(0, current * 48 - 170));
+            };
+            window.Closed += (_, _) => timer.Stop();
+            timer.Start();
+        }
+        window.Show();
+    }
+
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
         _shuffle = ShuffleButton.IsChecked == true;
@@ -970,6 +1483,7 @@ public partial class MainWindow : Window
         NowTitle.Text = "Ничего не играет";
         NowArtist.Text = "MusicPort player";
         NowCover.Source = null;
+        SetPlaylistHeader(null);
         SetSignedOut();
     }
 
