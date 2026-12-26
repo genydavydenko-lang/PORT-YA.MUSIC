@@ -334,7 +334,7 @@ public partial class MainWindow : Window
             if (_queue.Any(existing => existing.Id == track.Id)) continue;
             _queue.Add(track);
             _waveBatchIds[track.Id] = batch.BatchId;
-            _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track));
+            _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
         }
     }
 
