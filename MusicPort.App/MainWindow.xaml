@@ -18,6 +18,7 @@
       <TextBlock Text="БИБЛИОТЕКА" Foreground="{StaticResource Muted}" FontSize="11" Margin="8,4,0,10"/>
       <Button Content="Мои плейлисты" Click="Playlists_Click"/>
       <Button Content="Моя волна" Click="Wave_Click" Background="{StaticResource Accent}" Foreground="#10201D"/>
+      <Button Content="Добавить локальные треки" Click="ImportLocalTracks_Click"/>
       <Button x:Name="UpdateAppButton" Content="Проверить обновления" Click="UpdateApp_Click"/>
      </StackPanel>
      <TextBlock x:Name="SidebarStatus" Text="Войдите, чтобы загрузить библиотеку." TextWrapping="Wrap" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="8"/>
@@ -54,6 +55,9 @@
      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
       <Button Content="Пред." Click="Previous_Click"/><Button x:Name="PlayPauseButton" Content="▶" Click="PlayPause_Click"/><Button Content="След." Click="Next_Click"/>
       <ToggleButton x:Name="ShuffleButton" Content="По порядку" Click="ShuffleButton_Click" Margin="6,0,0,0" Padding="10,6"/>
+      <ComboBox x:Name="QualityComboBox" Width="132" Margin="8,0,0,0" VerticalContentAlignment="Center" SelectionChanged="QualityComboBox_SelectionChanged" SelectedIndex="1">
+       <ComboBoxItem Content="Превосходное" Tag="lossless"/><ComboBoxItem Content="Оптимальное" Tag="hq"/><ComboBoxItem Content="Экономичное" Tag="nq"/>
+      </ComboBox>
      </StackPanel>
      <TextBlock x:Name="PlayerStatus" Visibility="Collapsed"/>
     </Grid>
@@ -64,10 +68,11 @@
      <TextBlock x:Name="DurationLabel" Grid.Column="2" Text="0:00" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0"/>
     </Grid>
     <Grid Grid.Row="2" Margin="0,5,0,0">
-     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="150"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
      <TextBlock Text="Громкость" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="11" Margin="0,0,8,0"/>
      <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" Value="85" IsMoveToPointEnabled="True" ValueChanged="VolumeSlider_ValueChanged" VerticalAlignment="Center"/>
-     <TextBlock Grid.Column="2" Text=" " />
+     <Button Grid.Column="2" Content="Микшер" Click="Mixer_Click" Margin="12,0,0,0" Padding="12,5"/>
+     <TextBlock Grid.Column="3" Text=" " />
     </Grid>
    </Grid>
   </Border>
