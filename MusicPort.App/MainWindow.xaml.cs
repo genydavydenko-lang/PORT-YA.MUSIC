@@ -23,12 +23,14 @@ public partial class MainWindow : Window
     private static readonly string CurrentVersion = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.1.0";
     private static readonly HttpClient Http = CreateHttpClient();
     private static readonly Random Random = new();
+    private readonly Dictionary<string, Task<string?>> _directLinkTasks = new();
 
     private readonly LocalDatabase _database = new();
     private readonly System.Collections.ObjectModel.ObservableCollection<DisplayItem> _items = [];
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
+    private readonly DispatcherTimer _seekTimer;
     private readonly List<Track> _queue = [];
     private readonly Dictionary<string, string> _waveBatchIds = [];
     private readonly SemaphoreSlim _playlistLoadGate = new(1, 1);
@@ -40,6 +42,7 @@ public partial class MainWindow : Window
     private bool _isWave;
     private bool _isAdvancing;
     private bool _isSeeking;
+    private double _pendingSeekValue;
     private bool _ignoreSelection;
     private bool _shuffle;
     private string? _currentPlaylistCoverUrl;
@@ -51,6 +54,8 @@ public partial class MainWindow : Window
         _player = new LibVLCSharp.Shared.MediaPlayer(_libVlc) { Volume = 85 };
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _progressTimer.Tick += (_, _) => UpdateProgress();
+        _seekTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(75) };
+        _seekTimer.Tick += (_, _) => { _seekTimer.Stop(); ApplySeek(_pendingSeekValue); };
         InitializeComponent();
         ItemsList.ItemsSource = _items;
         VolumeSlider.Value = 85;
@@ -94,6 +99,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _progressTimer.Stop();
+            _seekTimer.Stop();
             _player.Stop();
             _currentMedia?.Dispose();
             _player.Dispose();
@@ -166,7 +172,7 @@ public partial class MainWindow : Window
                 .ToList();
             _items.Clear();
             foreach (var playlist in unique)
-                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков", playlist));
+                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков", playlist, BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
             SidebarStatus.Text = $"Загружено плейлистов: {unique.Count}";
         }
         finally { _playlistLoadGate.Release(); }
@@ -280,10 +286,11 @@ public partial class MainWindow : Window
             PageSubtitle.Text = $"{full.TrackCount} треков · ревизия {full.Revision}";
             _currentPlaylistCoverUrl = full.Cover?.Uri ?? full.OgImage ?? _currentPlaylistCoverUrl;
             _queue.Clear();
+            _directLinkTasks.Clear();
             _queue.AddRange(full.Tracks.Where(t => t.Track is not null).Select(t => t.Track!));
             _queueIndex = -1;
             foreach (var track in _queue)
-                _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track));
+                _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
         }
         catch (Exception ex) { ShowError(ex); }
     }
@@ -300,6 +307,7 @@ public partial class MainWindow : Window
             _isWave = true;
             _currentPlaylistCoverUrl = null;
             _queue.Clear();
+            _directLinkTasks.Clear();
             _waveBatchIds.Clear();
             _queueIndex = -1;
             _items.Clear();
@@ -346,7 +354,8 @@ public partial class MainWindow : Window
         PlayerStatus.Text = "Загружаем аудио…";
         try
         {
-            var url = await _client.Tracks.GetDirectLinkAsync(track.Id);
+            _ = PrefetchAdjacentTrackLinks(index);
+            var url = await GetDirectLinkCachedAsync(track);
             if (requestId != _playRequest) return;
             if (string.IsNullOrWhiteSpace(url))
                 throw new InvalidOperationException("Яндекс не выдал ссылку на полный аудиопоток. Проверьте подписку и доступность трека.");
@@ -368,7 +377,7 @@ public partial class MainWindow : Window
             UpdatePauseState(false);
             NowTitle.Text = track.Title;
             NowArtist.Text = string.Join(", ", track.Artists.Select(a => a.Name));
-            SetNowCover(_isWave ? track.CoverUri ?? track.OgImage : _currentPlaylistCoverUrl ?? track.CoverUri ?? track.OgImage);
+            SetNowCover(track.CoverUri ?? track.OgImage);
             PlayerStatus.Text = _isWave ? "Моя волна · подключение…" : "Подключаемся…";
             PlayPauseButton.Content = "Ⅱ";
             DurationLabel.Text = FormatTime(track.DurationMs / 1000);
@@ -425,8 +434,7 @@ public partial class MainWindow : Window
                 _waveBatchIds.TryGetValue(finished.Id, out var batchId);
                 try
                 {
-                    await _client.Radio.SendStationFeedbackTrackFinishedAsync(WaveStation, finished.Id,
-                        Math.Max(0, finished.DurationMs / 1000d), batchId);
+                    _ = SendWaveFinishedSafelyAsync(finished.Id, finished.DurationMs, batchId);
                 }
                 catch { /* Radio feedback is non-critical. */ }
             }
@@ -445,14 +453,13 @@ public partial class MainWindow : Window
             _waveBatchIds.TryGetValue(current.Id, out var batchId);
             try
             {
-                await _client.Radio.SendStationFeedbackSkipAsync(WaveStation, current.Id,
-                    Math.Max(0, _player.Time / 1000d), batchId);
+                _ = SendWaveSkipSafelyAsync(current.Id, _player.Time, batchId);
             }
             catch { /* Feedback must not stop skipping. */ }
         }
 
         if (_isWave && _queue.Count - _queueIndex <= 2)
-            await EnsureWaveQueueAsync();
+            _ = EnsureWaveQueueSafelyAsync();
 
         if (_shuffle && !_isWave)
         {
@@ -503,7 +510,7 @@ public partial class MainWindow : Window
     private void ShuffleButton_Click(object sender, RoutedEventArgs e)
     {
         _shuffle = ShuffleButton.IsChecked == true;
-        ShuffleButton.Content = _shuffle ? "Случайно: вкл." : "По порядку";
+        ShuffleButton.Content = _shuffle ? "Случайно" : "По порядку";
     }
 
     private void SetNowCover(string? coverTemplate)
@@ -546,25 +553,19 @@ public partial class MainWindow : Window
 
     private void ProgressSlider_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0)) _isSeeking = true;
+        if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0))
+        {
+            _isSeeking = true;
+            _pendingSeekValue = ProgressSlider.Value;
+        }
     }
 
     private void ProgressSlider_MouseUp(object sender, MouseButtonEventArgs e)
     {
         if (!_isSeeking) return;
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            try
-            {
-                if (_queueIndex >= 0 && (_queue[_queueIndex].DurationMs > 0 || _player.Length > 0))
-                {
-                    var duration = _queue[_queueIndex].DurationMs > 0 ? _queue[_queueIndex].DurationMs : _player.Length;
-                    _player.Time = (long)Math.Clamp(ProgressSlider.Value, 0, duration);
-                    ElapsedLabel.Text = FormatTime(_player.Time / 1000);
-                }
-            }
-            finally { _isSeeking = false; }
-        }), DispatcherPriority.Background);
+        _seekTimer.Stop();
+        _isSeeking = false;
+        ApplySeek(ProgressSlider.Value);
     }
 
     private static string FormatTime(long seconds) => $"{seconds / 60}:{seconds % 60:00}";
@@ -600,5 +601,78 @@ public partial class MainWindow : Window
 
     private void ShowError(Exception ex) => MessageBox.Show(ex.Message, "MusicPort", MessageBoxButton.OK, MessageBoxImage.Warning);
 
-    private sealed record DisplayItem(string Title, string Subtitle, object Payload);
+    
+    private async Task<string?> GetDirectLinkCachedAsync(Track track)
+    {
+        if (_directLinkTasks.TryGetValue(track.Id, out var existing)) return await existing;
+        var task = FetchDirectLinkAsync(track.Id);
+        _directLinkTasks[track.Id] = task;
+        return await task;
+    }
+
+    private async Task<string?> FetchDirectLinkAsync(string trackId)
+    {
+        if (_client is null) return null;
+        return await _client.Tracks.GetDirectLinkAsync(trackId);
+    }
+
+    private async Task PrefetchAdjacentTrackLinks(int index)
+    {
+        foreach (var candidate in new[] { index + 1, index - 1 })
+        {
+            if (candidate < 0 || candidate >= _queue.Count) continue;
+            try { _ = await GetDirectLinkCachedAsync(_queue[candidate]); }
+            catch { _directLinkTasks.Remove(_queue[candidate].Id); }
+        }
+    }
+
+    private async Task SendWaveFinishedSafelyAsync(string trackId, int durationMs, string? batchId)
+    {
+        try
+        {
+            if (_client is not null)
+                await _client.Radio.SendStationFeedbackTrackFinishedAsync(WaveStation, trackId, Math.Max(0, durationMs / 1000d), batchId);
+        }
+        catch { }
+    }
+
+    private async Task SendWaveSkipSafelyAsync(string trackId, long elapsedMs, string? batchId)
+    {
+        try
+        {
+            if (_client is not null)
+                await _client.Radio.SendStationFeedbackSkipAsync(WaveStation, trackId, Math.Max(0, elapsedMs / 1000d), batchId);
+        }
+        catch { }
+    }
+
+    private static string? BuildCoverUrl(string? coverTemplate)
+    {
+        if (string.IsNullOrWhiteSpace(coverTemplate)) return null;
+        var url = coverTemplate.Replace("%%", "100x100");
+        if (url.StartsWith("//", StringComparison.Ordinal)) return "https:" + url;
+        if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return "https://" + url.TrimStart('/');
+        return url;
+    }
+
+    private void ProgressSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_isSeeking || _queueIndex < 0) return;
+        _pendingSeekValue = e.NewValue;
+        _seekTimer.Stop();
+        _seekTimer.Start();
+    }
+
+    private void ApplySeek(double value)
+    {
+        if (_queueIndex < 0) return;
+        var track = _queue[_queueIndex];
+        var duration = track.DurationMs > 0 ? track.DurationMs : _player.Length;
+        if (duration <= 0) return;
+        var target = (long)Math.Clamp(value, 0, duration);
+        _player.Time = target;
+        ElapsedLabel.Text = FormatTime(target / 1000);
+    }
+
+    private sealed record DisplayItem(string Title, string Subtitle, object Payload, string? CoverUrl = null);
 }
