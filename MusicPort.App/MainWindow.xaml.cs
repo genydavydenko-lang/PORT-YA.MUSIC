@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private readonly System.Collections.ObjectModel.ObservableCollection<DisplayItem> _items = [];
     private readonly List<DisplayItem> _unfilteredItems = [];
     private readonly List<PlaylistBookmark> _pinnedPlaylists = [];
+    private readonly Dictionary<string, string> _playlistCoverOverrides = new(StringComparer.Ordinal);
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
@@ -89,6 +90,7 @@ public partial class MainWindow : Window
         {
             await _database.InitializeAsync();
             LoadPinnedPlaylists();
+            LoadPlaylistCoverOverrides();
             var token = TokenStore.Load();
             if (!string.IsNullOrWhiteSpace(token))
             {
@@ -180,7 +182,7 @@ public partial class MainWindow : Window
                 .ToList();
             _items.Clear();
             foreach (var playlist in unique)
-                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков · ♥ {playlist.LikesCount}", playlist, BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
+                _items.Add(new DisplayItem(playlist.Title, $"{playlist.TrackCount} треков · ♥ {playlist.LikesCount}", playlist, GetPlaylistCoverUrl(playlist)));
             SetPlaylistHeader(null);
             SetListItemsSnapshot();
             SidebarStatus.Text = $"Загружено плейлистов: {unique.Count}";
@@ -1050,6 +1052,7 @@ public partial class MainWindow : Window
             AddMenuTask(menu, "Волна по плейлисту", () => PlayPlaylistRecommendationsAsync(playlist));
             menu.Items.Add(new Separator());
             AddMenuAction(menu, IsPlaylistPinned(playlist) ? "Открепить" : "Закрепить в библиотеке", () => TogglePinnedPlaylist(playlist));
+            AddMenuTask(menu, "Изменить обложку (локально)", () => ChoosePlaylistCoverAsync(playlist));
             AddMenuTask(menu, "Переименовать", () => RenamePlaylistAsync(playlist));
             AddMenuTask(menu, "Изменить описание", () => EditPlaylistDescriptionAsync(playlist));
             AddMenuTask(menu, playlist.Visibility == PlaylistVisibility.Private ? "Сделать публичным" : "Сделать приватным", () => TogglePlaylistVisibilityAsync(playlist));
@@ -1186,7 +1189,7 @@ public partial class MainWindow : Window
         var updated = await _client.Playlists.RenameAsync(_uid.ToString(), playlist.Kind.ToString(), title.Trim());
         if (updated is null) throw new InvalidOperationException("Не удалось изменить название плейлиста.");
         var pinned = _pinnedPlaylists.FirstOrDefault(p => p.Uid == playlist.Uid && p.Kind == playlist.Kind);
-        if (pinned is not null) { _pinnedPlaylists.Remove(pinned); _pinnedPlaylists.Add(new PlaylistBookmark(updated.Uid, updated.Kind, updated.Title, BuildCoverUrl(updated.Cover?.Uri ?? updated.OgImage))); SavePinnedPlaylists(); RenderPinnedPlaylists(); }
+        if (pinned is not null) { _pinnedPlaylists.Remove(pinned); _pinnedPlaylists.Add(new PlaylistBookmark(updated.Uid, updated.Kind, updated.Title, GetPlaylistCoverUrl(updated))); SavePinnedPlaylists(); RenderPinnedPlaylists(); }
         await LoadPlaylistsAsync();
     }
 
@@ -1230,6 +1233,65 @@ public partial class MainWindow : Window
         SavePinnedPlaylists();
         RenderPinnedPlaylists();
         await LoadPlaylistsAsync();
+    }
+
+    private static string GetPlaylistCoverKey(Playlist playlist) => $"{playlist.Uid}:{playlist.Kind}";
+
+    private string? GetPlaylistCoverUrl(Playlist playlist)
+    {
+        var key = GetPlaylistCoverKey(playlist);
+        if (_playlistCoverOverrides.TryGetValue(key, out var localPath) && File.Exists(localPath))
+            return new Uri(localPath).AbsoluteUri;
+        return BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage);
+    }
+
+    private void LoadPlaylistCoverOverrides()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPort", "playlist-covers.json");
+            if (!File.Exists(path)) return;
+            var saved = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
+            if (saved is not null)
+                foreach (var pair in saved.Where(pair => File.Exists(pair.Value)))
+                    _playlistCoverOverrides[pair.Key] = pair.Value;
+        }
+        catch { _playlistCoverOverrides.Clear(); }
+    }
+
+    private void SavePlaylistCoverOverrides()
+    {
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPort");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "playlist-covers.json"), JsonSerializer.Serialize(_playlistCoverOverrides));
+    }
+
+    private async Task ChoosePlaylistCoverAsync(Playlist playlist)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Выбрать локальную обложку плейлиста",
+            Filter = "Изображения|*.png;*.jpg;*.jpeg;*.webp;*.bmp",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "MusicPort", "Files", "PlaylistCovers");
+        Directory.CreateDirectory(folder);
+        var extension = Path.GetExtension(dialog.FileName);
+        var destination = Path.Combine(folder, $"{playlist.Uid}-{playlist.Kind}{extension}");
+        File.Copy(dialog.FileName, destination, overwrite: true);
+        _playlistCoverOverrides[GetPlaylistCoverKey(playlist)] = destination;
+        SavePlaylistCoverOverrides();
+
+        if (_currentPlaylist is not null &&
+            _currentPlaylist.Uid == playlist.Uid && _currentPlaylist.Kind == playlist.Kind)
+            await ShowPlaylistAsync(playlist);
+        else
+            await LoadPlaylistsAsync();
+
+        SidebarStatus.Text = $"Локальная обложка для «{playlist.Title}» обновлена.";
     }
 
     private bool IsPlaylistPinned(Playlist playlist)
