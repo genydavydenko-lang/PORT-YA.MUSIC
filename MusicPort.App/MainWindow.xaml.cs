@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private readonly LocalDatabase _database = new();
     private readonly System.Collections.ObjectModel.ObservableCollection<DisplayItem> _items = [];
     private readonly List<DisplayItem> _unfilteredItems = [];
+    private readonly List<PlaylistBookmark> _pinnedPlaylists = [];
     private readonly LibVLC _libVlc;
     private readonly LibVLCSharp.Shared.MediaPlayer _player;
     private readonly DispatcherTimer _progressTimer;
@@ -87,6 +88,7 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             await _database.InitializeAsync();
+            LoadPinnedPlaylists();
             var token = TokenStore.Load();
             if (!string.IsNullOrWhiteSpace(token))
             {
@@ -668,6 +670,7 @@ public partial class MainWindow : Window
             _waveBatchIds[track.Id] = batch.BatchId;
             _items.Add(new DisplayItem(track.Title, string.Join(", ", track.Artists.Select(a => a.Name)), track, BuildCoverUrl(track.CoverUri ?? track.OgImage)));
         }
+        SetListItemsSnapshot();
     }
 
     private async Task EnsureWaveQueueAsync()
@@ -1046,6 +1049,7 @@ public partial class MainWindow : Window
             AddMenuTask(menu, "Слушать случайную песню", () => PlayPlaylistRandomAsync(playlist));
             AddMenuTask(menu, "Волна по плейлисту", () => PlayPlaylistRecommendationsAsync(playlist));
             menu.Items.Add(new Separator());
+            AddMenuAction(menu, IsPlaylistPinned(playlist) ? "Открепить" : "Закрепить в библиотеке", () => TogglePinnedPlaylist(playlist));
             AddMenuTask(menu, "Переименовать", () => RenamePlaylistAsync(playlist));
             AddMenuTask(menu, "Изменить описание", () => EditPlaylistDescriptionAsync(playlist));
             AddMenuTask(menu, playlist.Visibility == PlaylistVisibility.Private ? "Сделать публичным" : "Сделать приватным", () => TogglePlaylistVisibilityAsync(playlist));
@@ -1085,7 +1089,7 @@ public partial class MainWindow : Window
             return;
         }
         var existing = _queue.FindIndex(t => t.Id == track.Id);
-        if (existing == _queueIndex) return;
+        if (existing >= 0 && existing == _queueIndex) return;
         if (existing >= 0)
         {
             _queue.RemoveAt(existing);
@@ -1181,6 +1185,8 @@ public partial class MainWindow : Window
         if (title is null || string.IsNullOrWhiteSpace(title)) return;
         var updated = await _client.Playlists.RenameAsync(_uid.ToString(), playlist.Kind.ToString(), title.Trim());
         if (updated is null) throw new InvalidOperationException("Не удалось изменить название плейлиста.");
+        var pinned = _pinnedPlaylists.FirstOrDefault(p => p.Uid == playlist.Uid && p.Kind == playlist.Kind);
+        if (pinned is not null) { _pinnedPlaylists.Remove(pinned); _pinnedPlaylists.Add(new PlaylistBookmark(updated.Uid, updated.Kind, updated.Title, BuildCoverUrl(updated.Cover?.Uri ?? updated.OgImage))); SavePinnedPlaylists(); RenderPinnedPlaylists(); }
         await LoadPlaylistsAsync();
     }
 
@@ -1220,8 +1226,97 @@ public partial class MainWindow : Window
         if (answer != MessageBoxResult.Yes) return;
         var deleted = await _client.Playlists.DeleteAsync(_uid.ToString(), playlist.Kind.ToString());
         if (!deleted) throw new InvalidOperationException("Яндекс не подтвердил удаление плейлиста.");
+        _pinnedPlaylists.RemoveAll(p => p.Uid == playlist.Uid && p.Kind == playlist.Kind);
+        SavePinnedPlaylists();
+        RenderPinnedPlaylists();
         await LoadPlaylistsAsync();
     }
+
+    private bool IsPlaylistPinned(Playlist playlist)
+        => _pinnedPlaylists.Any(p => p.Uid == playlist.Uid && p.Kind == playlist.Kind);
+
+    private void TogglePinnedPlaylist(Playlist playlist)
+    {
+        var existing = _pinnedPlaylists.FirstOrDefault(p => p.Uid == playlist.Uid && p.Kind == playlist.Kind);
+        if (existing is not null)
+        {
+            _pinnedPlaylists.Remove(existing);
+            SidebarStatus.Text = $"«{playlist.Title}» откреплён.";
+        }
+        else
+        {
+            _pinnedPlaylists.Add(new PlaylistBookmark(
+                playlist.Uid, playlist.Kind, playlist.Title,
+                BuildCoverUrl(playlist.Cover?.Uri ?? playlist.OgImage)));
+            SidebarStatus.Text = $"«{playlist.Title}» закреплён в библиотеке.";
+        }
+        SavePinnedPlaylists();
+        RenderPinnedPlaylists();
+    }
+
+    private void LoadPinnedPlaylists()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPort", "pinned-playlists.json");
+            if (File.Exists(path))
+            {
+                var loaded = JsonSerializer.Deserialize<List<PlaylistBookmark>>(File.ReadAllText(path));
+                if (loaded is not null) _pinnedPlaylists.AddRange(loaded);
+            }
+        }
+        catch { _pinnedPlaylists.Clear(); }
+        RenderPinnedPlaylists();
+    }
+
+    private void SavePinnedPlaylists()
+    {
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MusicPort");
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, "pinned-playlists.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(_pinnedPlaylists));
+        }
+        catch (Exception ex) { SidebarStatus.Text = "Не удалось сохранить закреплённые плейлисты: " + ex.Message; }
+    }
+
+    private void RenderPinnedPlaylists()
+    {
+        if (PinnedPlaylistsPanel is null) return;
+        PinnedPlaylistsPanel.Children.Clear();
+        foreach (var pinned in _pinnedPlaylists)
+        {
+            var button = new Button
+            {
+                Content = "📌 " + pinned.Title,
+                Tag = pinned,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(8, 5, 8, 5),
+                Margin = new Thickness(0, 1, 0, 1)
+            };
+            button.Click += OpenPinnedPlaylist_Click;
+            PinnedPlaylistsPanel.Children.Add(button);
+        }
+    }
+
+    private async void OpenPinnedPlaylist_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client is null || sender is not Button button || button.Tag is not PlaylistBookmark pinned)
+        {
+            MessageBox.Show("Для открытия закреплённого плейлиста войдите в Яндекс Музыку.");
+            return;
+        }
+        try
+        {
+            var playlist = await _client.Playlists.GetAsync(pinned.Uid.ToString(), pinned.Kind.ToString());
+            if (playlist is null) throw new InvalidOperationException("Плейлист больше не доступен.");
+            await ShowPlaylistAsync(playlist);
+        }
+        catch (Exception ex) { ShowError(ex); }
+    }
+
+    private sealed record PlaylistBookmark(long Uid, long Kind, string Title, string? CoverUrl);
 
     private string? PromptForText(string title, string initialValue)
     {
